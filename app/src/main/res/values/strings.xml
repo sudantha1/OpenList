@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OpenList</string>
+    <string name="share_to_openlist">Upload to OpenList</string>
+    <string name="transfer_channel_name">File Transfers</string>
+    <string name="transfer_channel_description">Active uploads and downloads for OpenList</string>
+    <string name="media_channel_name">Media Playback</string>
+</resources>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brand_ocean_dark">#0F172A</color>
+    <color name="brand_indigo">#1E3A8A</color>
+    <color name="brand_cyan">#38BDF8</color>
+    <color name="pure_black">#000000</color>
+</resources>

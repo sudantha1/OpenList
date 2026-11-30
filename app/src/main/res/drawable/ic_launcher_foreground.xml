@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Back folder tab & cloud contour -->
+    <path
+        android:fillAlpha="0.26"
+        android:fillColor="#38BDF8"
+        android:pathData="M30,36C30,32.69 32.69,30 36,30H48.5L54,35.5H72C75.31,35.5 78,38.19 78,41.5V69C78,72.31 75.31,75 72,75H36C32.69,75 30,72.31 30,69V36Z" />
+
+    <!-- Stylized Cloud-Folder Body (Crisp White) -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M28,43C28,39.69 30.69,37 34,37H46.2C47.8,37 49.33,37.64 50.45,38.76L53.2,41.5H74C77.31,41.5 80,44.19 80,47.5V70C80,73.31 77.31,76 74,76H34C30.69,76 28,73.31 28,70V43Z" />
+
+    <!-- Cloud Crest Accent in Sky Cyan -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M45,35.5C46.8,31.6 50.75,29 55.3,29C61.1,29 65.9,33.35 66.55,38.95H43.9C44.15,37.72 44.52,36.56 45,35.5Z" />
+
+    <!-- Open-Stream Geometric Bars & Play Node -->
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M36,51.5C36,50.4 36.9,49.5 38,49.5H54C55.1,49.5 56,50.4 56,51.5C56,52.6 55.1,53.5 54,53.5H38C36.9,53.5 36,52.6 36,51.5Z" />
+
+    <path
+        android:fillColor="#1E3A8A"
+        android:pathData="M36,59C36,57.9 36.9,57 38,57H50C51.1,57 52,57.9 52,59C52,60.1 51.1,61 50,61H38C36.9,61 36,60.1 36,59Z" />
+
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M36,66.5C36,65.4 36.9,64.5 38,64.5H46C47.1,64.5 48,65.4 48,66.5C48,67.6 47.1,68.5 46,68.5H38C36.9,68.5 36,67.6 36,66.5Z" />
+
+    <!-- Cyan Stream Play Triangle -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M60,51.2C60,49.98 61.34,49.23 62.38,49.87L72.2,55.92C73.19,56.53 73.19,57.97 72.2,58.58L62.38,64.63C61.34,65.27 60,64.52 60,63.3V51.2Z" />
+
+</vector>

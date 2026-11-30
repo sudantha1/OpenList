@@ -35,3 +35,17 @@ output/
 
 .VSCodeCounter
 *.syso
+
+# Android & Gradle
+.gradle/
+local.properties
+app/build/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.jks
+*.keystore
+captures/
+.cxx/
+.kotlin/

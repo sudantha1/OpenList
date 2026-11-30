@@ -1,0 +1,237 @@
+package com.openlist.android.ui.player
+
+import android.app.PictureInPictureParams
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.os.Build
+import android.os.Bundle
+import android.util.Rational
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.annotation.OptIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.MediaSession
+import com.openlist.android.OpenListApp
+import com.openlist.android.ui.theme.OpenListTheme
+
+@OptIn(UnstableApi::class)
+class VideoPlayerActivity : ComponentActivity() {
+
+    private var exoPlayer: ExoPlayer? = null
+    private var mediaSession: MediaSession? = null
+
+    private var isInPipState by mutableStateOf(false)
+    private var backgroundAudioActive by mutableStateOf(false)
+
+    private val viewModel: VideoPlayerViewModel by viewModels {
+        val app = application as OpenListApp
+        val path = intent.getStringExtra(EXTRA_FILE_PATH).orEmpty()
+        VideoPlayerViewModel.factory(
+            filePath = path,
+            authRepository = app.container.authRepository,
+            fileRepository = app.container.fileRepository,
+            playbackRepository = app.container.playbackRepository,
+            settingsRepository = app.container.settingsRepository
+        )
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        configureImmersiveSystemBars()
+
+        val app = application as OpenListApp
+        val player = createExoPlayer(app)
+        exoPlayer = player
+        mediaSession = MediaSession.Builder(this, player)
+            .setId("openlist_player_session_${System.currentTimeMillis()}")
+            .build()
+
+        backgroundAudioActive = app.container.settingsRepository.settingsFlow.value.backgroundAudioEnabled
+
+        setContent {
+            val settings by app.container.settingsRepository.settingsFlow.collectAsStateWithLifecycle()
+            val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+            OpenListTheme(
+                themeMode = settings.themeMode,
+                dynamicColor = settings.dynamicColor
+            ) {
+                val payload = state.payload
+                when {
+                    state.isLoading -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = Color(0xFF38BDF8))
+                        }
+                    }
+                    payload == null -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black)
+                                .padding(24.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = state.errorMessage ?: "Unable to open media",
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Button(onClick = { viewModel.loadMedia() }) {
+                                Text("Retry")
+                            }
+                        }
+                    }
+                    else -> {
+                        VideoPlayerScreen(
+                            exoPlayer = player,
+                            payload = payload,
+                            isInPipMode = isInPipState,
+                            backgroundAudioEnabled = backgroundAudioActive || payload.isAudioOnly,
+                            onToggleBackgroundAudio = { enabled ->
+                                backgroundAudioActive = enabled
+                            },
+                            onEnterPip = { enterPipSafely() },
+                            onSavePosition = viewModel::savePlaybackPosition,
+                            onClearSavedPosition = viewModel::clearPlaybackPosition,
+                            onBack = { finish() }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun createExoPlayer(app: OpenListApp): ExoPlayer {
+        val okHttpFactory = OkHttpDataSource.Factory(app.container.streamingOkHttpClient)
+        val dataSourceFactory = DefaultDataSource.Factory(this, okHttpFactory)
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
+        return ExoPlayer.Builder(this)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .setAudioAttributes(audioAttrs, true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+    }
+
+    private fun enterPipSafely() {
+        val player = exoPlayer ?: return
+        val videoSize = player.videoSize
+        val ratio = if (videoSize.width > 0 && videoSize.height > 0) {
+            val clamped = (videoSize.width.toFloat() / videoSize.height.toFloat()).coerceIn(0.45f, 2.35f)
+            Rational((clamped * 1000).toInt(), 1000)
+        } else {
+            Rational(16, 9)
+        }
+        val params = PictureInPictureParams.Builder()
+            .setAspectRatio(ratio)
+            .apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setSeamlessResizeEnabled(true)
+                }
+            }
+            .build()
+        runCatching { enterPictureInPictureMode(params) }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val payload = viewModel.uiState.value.payload
+        if (exoPlayer?.isPlaying == true && payload?.isAudioOnly == false && !backgroundAudioActive) {
+            enterPipSafely()
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipState = isInPictureInPictureMode
+    }
+
+    override fun onStop() {
+        super.onStop()
+        val player = exoPlayer ?: return
+        viewModel.savePlaybackPosition(player.currentPosition, player.duration.coerceAtLeast(0L))
+        val isAudio = viewModel.uiState.value.payload?.isAudioOnly == true
+        if (!isInPictureInPictureMode && !backgroundAudioActive && !isAudio) {
+            player.pause()
+        }
+    }
+
+    override fun onDestroy() {
+        val player = exoPlayer
+        if (player != null) {
+            viewModel.savePlaybackPosition(player.currentPosition, player.duration.coerceAtLeast(0L))
+        }
+        mediaSession?.release()
+        mediaSession = null
+        exoPlayer?.release()
+        exoPlayer = null
+        super.onDestroy()
+    }
+
+    private fun configureImmersiveSystemBars() {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    companion object {
+        private const val EXTRA_FILE_PATH = "extra_file_path"
+
+        fun createIntent(context: Context, filePath: String): Intent {
+            return Intent(context, VideoPlayerActivity::class.java).apply {
+                putExtra(EXTRA_FILE_PATH, filePath)
+            }
+        }
+    }
+}
