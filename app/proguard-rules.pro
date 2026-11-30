@@ -23,9 +23,13 @@
 -keepattributes Signature, InnerClasses, EnclosingMethod
 -keepattributes RuntimeVisibleAnnotations, RuntimeVisibleParameterAnnotations
 -keepattributes AnnotationDefault
+-if interface * { @retrofit2.http.* <methods>; }
+-keep,allowobfuscation interface <1>
 -keepclassmembers,allowshrinking,allowobfuscation interface * {
     @retrofit2.http.* <methods>;
 }
+-keep,allowobfuscation,allowshrinking class kotlin.coroutines.Continuation
+-keep,allowobfuscation,allowshrinking class retrofit2.Response
 -dontwarn retrofit2.**
 -dontwarn okhttp3.**
 -dontwarn okio.**
@@ -33,6 +37,8 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn org.checkerframework.**
 
 # AndroidX Room
 -keep class * extends androidx.room.RoomDatabase

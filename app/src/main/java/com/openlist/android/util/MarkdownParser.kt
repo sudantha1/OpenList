@@ -72,10 +72,11 @@ object MarkdownParser {
                 continue
             }
 
-            HEADING_REGEX.matchEntire(trimmed)?.let { match ->
+            val headingMatch = HEADING_REGEX.matchEntire(trimmed)
+            if (headingMatch != null) {
                 flushParagraph()
-                val level = match.groupValues[1].length.coerceIn(1, 6)
-                blocks.add(MarkdownBlock.Heading(level, match.groupValues[2].trim()))
+                val level = headingMatch.groupValues[1].length.coerceIn(1, 6)
+                blocks.add(MarkdownBlock.Heading(level, headingMatch.groupValues[2].trim()))
                 index++
                 continue
             }
@@ -91,24 +92,27 @@ object MarkdownParser {
                 continue
             }
 
-            TASK_ITEM_REGEX.matchEntire(line)?.let { match ->
+            val taskMatch = TASK_ITEM_REGEX.matchEntire(line)
+            if (taskMatch != null) {
                 flushParagraph()
-                val checked = match.groupValues[1].equals("x", ignoreCase = true)
-                blocks.add(MarkdownBlock.BulletItem(if (checked) "☑" else "☐", match.groupValues[2]))
+                val checked = taskMatch.groupValues[1].equals("x", ignoreCase = true)
+                blocks.add(MarkdownBlock.BulletItem(if (checked) "☑" else "☐", taskMatch.groupValues[2]))
                 index++
                 continue
             }
 
-            BULLET_ITEM_REGEX.matchEntire(line)?.let { match ->
+            val bulletMatch = BULLET_ITEM_REGEX.matchEntire(line)
+            if (bulletMatch != null) {
                 flushParagraph()
-                blocks.add(MarkdownBlock.BulletItem("•", match.groupValues[1]))
+                blocks.add(MarkdownBlock.BulletItem("•", bulletMatch.groupValues[1]))
                 index++
                 continue
             }
 
-            ORDERED_ITEM_REGEX.matchEntire(line)?.let { match ->
+            val orderedMatch = ORDERED_ITEM_REGEX.matchEntire(line)
+            if (orderedMatch != null) {
                 flushParagraph()
-                blocks.add(MarkdownBlock.BulletItem(match.groupValues[1], match.groupValues[2]))
+                blocks.add(MarkdownBlock.BulletItem(orderedMatch.groupValues[1], orderedMatch.groupValues[2]))
                 index++
                 continue
             }
