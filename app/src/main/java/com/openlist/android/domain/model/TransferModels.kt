@@ -48,6 +48,9 @@ data class TransferTask(
     val name: String
         get() = id
 
+    val path: String
+        get() = id
+
     val progressFraction: Float
         get() = if (totalBytes > 0L) {
             (transferredBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
@@ -98,6 +101,9 @@ data class OfflineTask(
     val formattedTotalBytes: String = "",
     val formattedStatusText: String = ""
 ) {
+    val path: String
+        get() = id.ifBlank { name }
+
     val stateLabel: String
         get() = when (state) {
             0 -> "Pending"

@@ -78,6 +78,7 @@
 # 3. AndroidX Media3 (ExoPlayer, HLS, DASH, Session, OkHttp DataSource)
 # ------------------------------------------------------------------------------
 -keep class androidx.media3.** { *; }
+-keep class com.openlist.android.service.** { *; }
 -dontwarn androidx.media3.**
 
 # ------------------------------------------------------------------------------

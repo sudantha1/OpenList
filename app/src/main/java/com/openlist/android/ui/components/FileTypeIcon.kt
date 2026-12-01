@@ -1,5 +1,6 @@
 package com.openlist.android.ui.components
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -89,12 +90,13 @@ fun FileThumbnailOrIcon(
 
         if (item.thumb.isNotBlank() && !item.isDir) {
             val context = LocalContext.current
-            val imageRequest = remember(context, item.thumb, item.path, item.modifiedEpochMs) {
-                val cacheKey = "thumb300_${item.path}_${item.modifiedEpochMs}"
+            val cacheKey = item.deterministicCacheKey()
+            val imageRequest = remember(context, item.thumb, cacheKey) {
                 ImageRequest.Builder(context)
                     .data(item.thumb)
-                    .size(300, 300)
+                    .size(256, 256)
                     .precision(Precision.INEXACT)
+                    .bitmapConfig(Bitmap.Config.RGB_565)
                     .allowHardware(true)
                     .crossfade(120)
                     .memoryCacheKey(cacheKey)
@@ -138,12 +140,13 @@ fun GridFilePreviewHeader(
         )
 
         if (item.thumb.isNotBlank() && !item.isDir) {
-            val imageRequest = remember(context, item.thumb, item.path, item.modifiedEpochMs) {
-                val cacheKey = "thumb300_${item.path}_${item.modifiedEpochMs}"
+            val cacheKey = item.deterministicCacheKey()
+            val imageRequest = remember(context, item.thumb, cacheKey) {
                 ImageRequest.Builder(context)
                     .data(item.thumb)
-                    .size(300, 300)
+                    .size(256, 256)
                     .precision(Precision.INEXACT)
+                    .bitmapConfig(Bitmap.Config.RGB_565)
                     .allowHardware(true)
                     .crossfade(120)
                     .memoryCacheKey(cacheKey)

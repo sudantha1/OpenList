@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -35,9 +36,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -54,6 +57,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AddLink
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Check
@@ -99,16 +103,17 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -124,14 +129,17 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.openlist.android.domain.model.BreadcrumbSegment
 import com.openlist.android.domain.model.FileCategory
 import com.openlist.android.domain.model.FileItem
+import com.openlist.android.domain.model.PinnedFolder
 import com.openlist.android.domain.model.PlaybackResumeInfo
 import com.openlist.android.domain.model.SortField
 import com.openlist.android.domain.model.VideoPlayerMode
@@ -139,6 +147,7 @@ import com.openlist.android.domain.model.ViewMode
 import com.openlist.android.ui.components.ExplorerGridSkeleton
 import com.openlist.android.ui.components.ExplorerListSkeleton
 import com.openlist.android.ui.components.FileThumbnailOrIcon
+import com.openlist.android.ui.components.FloatingAudioMiniPlayerBar
 import com.openlist.android.ui.components.GridFilePreviewHeader
 import com.openlist.android.ui.components.MarkdownContent
 import com.openlist.android.ui.components.MinimalEmptyOrErrorState
@@ -151,11 +160,13 @@ fun ExplorerScreen(
     viewModel: ExplorerViewModel,
     pendingSharedUris: List<Uri>,
     onConsumeSharedUris: () -> Unit,
+    externalNavigatePath: String?,
+    onConsumeExternalNavigatePath: () -> Unit,
     onOpenDrawer: () -> Unit,
     onAddServer: () -> Unit,
-    onNavigateTransfers: () -> Unit,
+    onNavigateTransfers: (initialTab: Int) -> Unit,
     onNavigateSettings: () -> Unit,
-    onOpenMediaPlayer: (FileItem) -> Unit,
+    onOpenVideoPlayer: (FileItem) -> Unit,
     onOpenImageGallery: (directoryPath: String, initialFilePath: String) -> Unit,
     onOpenDocumentViewer: (FileItem) -> Unit,
     onOpenPdfViewer: (FileItem) -> Unit
@@ -165,23 +176,53 @@ fun ExplorerScreen(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val activeServer by viewModel.activeServer.collectAsStateWithLifecycle()
     val allServers by viewModel.allServers.collectAsStateWithLifecycle()
+    val pinnedFolders by viewModel.pinnedFolders.collectAsStateWithLifecycle()
     val progressMap by viewModel.playbackProgressMap.collectAsStateWithLifecycle()
     val batchUploadState by viewModel.batchUploadState.collectAsStateWithLifecycle()
     val activeTransferCount by viewModel.activeTransferCount.collectAsStateWithLifecycle()
+    val audioState by viewModel.audioPlayerState.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val pullSearchThresholdPx = remember(density) { with(density) { 74.dp.toPx() } }
     val snackbarHostState = remember { SnackbarHostState() }
 
     var showSortMenu by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showServerMenu by remember { mutableStateOf(false) }
+    var showAddActionMenu by remember { mutableStateOf(false) }
     var readmeExpanded by rememberSaveable(state.currentPath) { mutableStateOf(false) }
     var bottomBarVisible by remember { mutableStateOf(true) }
 
-    val nestedScrollConnection = remember {
+    val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
+    val isAtTop by remember(settings.viewMode) {
+        derivedStateOf {
+            if (settings.viewMode == ViewMode.LIST) {
+                listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+            } else {
+                gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0
+            }
+        }
+    }
+
+    var overscrollSearchPullPx by remember { mutableFloatStateOf(0f) }
+    var pullHapticTriggered by remember { mutableStateOf(false) }
+
+    val nestedScrollConnection = remember(pullSearchThresholdPx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                // Consume upward drag while Pull-to-Search indicator is partially pulled down
+                if (overscrollSearchPullPx > 0f && available.y < 0f) {
+                    val consumedY = maxOf(available.y, -overscrollSearchPullPx)
+                    overscrollSearchPullPx = (overscrollSearchPullPx + consumedY).coerceAtLeast(0f)
+                    if (overscrollSearchPullPx < pullSearchThresholdPx) {
+                        pullHapticTriggered = false
+                    }
+                    return Offset(0f, consumedY)
+                }
+
                 if (available.y < -10f) {
                     bottomBarVisible = false
                 } else if (available.y > 10f) {
@@ -189,11 +230,50 @@ fun ExplorerScreen(
                 }
                 return Offset.Zero
             }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f && isAtTop) {
+                    val dampedDelta = available.y * 0.55f
+                    overscrollSearchPullPx = (overscrollSearchPullPx + dampedDelta)
+                        .coerceAtMost(pullSearchThresholdPx * 1.45f)
+                    if (!pullHapticTriggered && overscrollSearchPullPx >= pullSearchThresholdPx) {
+                        pullHapticTriggered = true
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (overscrollSearchPullPx >= pullSearchThresholdPx) {
+                    overscrollSearchPullPx = 0f
+                    pullHapticTriggered = false
+                    viewModel.openSearch()
+                } else if (overscrollSearchPullPx > 0f) {
+                    overscrollSearchPullPx = 0f
+                    pullHapticTriggered = false
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    LaunchedEffect(externalNavigatePath) {
+        if (!externalNavigatePath.isNullOrBlank()) {
+            viewModel.navigateTo(externalNavigatePath)
+            onConsumeExternalNavigatePath()
         }
     }
 
     LaunchedEffect(state.currentPath, state.isMultiSelectMode) {
         bottomBarVisible = true
+        overscrollSearchPullPx = 0f
+        pullHapticTriggered = false
     }
 
     val sortedItems = state.sortedItems
@@ -213,7 +293,15 @@ fun ExplorerScreen(
     LaunchedEffect(Unit) {
         viewModel.events.collect { event ->
             when (event) {
-                is ExplorerEvent.ShowMessage -> snackbarHostState.showSnackbar(event.message)
+                is ExplorerEvent.ShowMessage -> {
+                    val res = snackbarHostState.showSnackbar(
+                        message = event.message,
+                        actionLabel = event.actionLabel
+                    )
+                    if (res == SnackbarResult.ActionPerformed && event.actionLabel == "View Tasks") {
+                        onNavigateTransfers(1)
+                    }
+                }
                 is ExplorerEvent.LaunchExternalUrl -> {
                     runCatching {
                         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -239,12 +327,12 @@ fun ExplorerScreen(
             FileCategory.FOLDER -> viewModel.navigateTo(item.path)
             FileCategory.VIDEO -> {
                 when (settings.videoPlayerMode) {
-                    VideoPlayerMode.BUILT_IN -> onOpenMediaPlayer(item)
+                    VideoPlayerMode.BUILT_IN -> onOpenVideoPlayer(item)
                     VideoPlayerMode.EXTERNAL -> viewModel.openInExternalPlayer(item)
                     VideoPlayerMode.ALWAYS_ASK -> viewModel.setAskPlayerTarget(item)
                 }
             }
-            FileCategory.AUDIO -> onOpenMediaPlayer(item)
+            FileCategory.AUDIO -> viewModel.playAudioTrack(item)
             FileCategory.IMAGE -> onOpenImageGallery(state.currentPath, item.path)
             FileCategory.PDF -> onOpenPdfViewer(item)
             FileCategory.MARKDOWN, FileCategory.CODE_TEXT, FileCategory.SUBTITLE -> {
@@ -261,12 +349,16 @@ fun ExplorerScreen(
         viewModel.toggleSelection(item)
     }
 
+    val hasSelectedFolders = remember(state.selectedPaths, state.rawItems) {
+        state.rawItems.any { it.isDir && it.path in state.selectedPaths }
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = {
             SnackbarHost(
                 hostState = snackbarHostState,
-                modifier = Modifier.padding(bottom = 76.dp)
+                modifier = Modifier.padding(bottom = if (audioState.isVisible) 136.dp else 76.dp)
             )
         },
         topBar = {
@@ -385,8 +477,15 @@ fun ExplorerScreen(
                         }
                     },
                     actions = {
-                        IconButton(onClick = viewModel::openSearch) {
-                            Icon(Icons.Outlined.Search, contentDescription = "Search")
+                        IconButton(onClick = viewModel::refreshCurrentDirectory) {
+                            if (state.isRefreshing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(Icons.Outlined.Refresh, contentDescription = "Refresh folder")
+                            }
                         }
                         IconButton(onClick = viewModel::toggleViewMode) {
                             Icon(
@@ -418,11 +517,11 @@ fun ExplorerScreen(
                                 onDismissRequest = { showOverflowMenu = false }
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text("Refresh Folder") },
-                                    leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null) },
+                                    text = { Text("Remote URL / Magnet Download") },
+                                    leadingIcon = { Icon(Icons.Outlined.AddLink, contentDescription = null) },
                                     onClick = {
                                         showOverflowMenu = false
-                                        viewModel.refreshCurrentDirectory()
+                                        viewModel.openOfflineDownloadDialog()
                                     }
                                 )
                                 DropdownMenuItem(
@@ -448,6 +547,15 @@ fun ExplorerScreen(
             }
         }
     ) { innerPadding ->
+        val animatedPullFraction by animateFloatAsState(
+            targetValue = (overscrollSearchPullPx / pullSearchThresholdPx).coerceIn(0f, 1.15f),
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "pullToSearchFrac"
+        )
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -507,6 +615,84 @@ fun ExplorerScreen(
                     }
                 }
 
+                // Sleek Search Pill Bar (Tap or Overscroll Pull-Down to Search)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (animatedPullFraction >= 1f) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            OpenListDesign.hairlineColor
+                        }
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { viewModel.openSearch() }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = "Search files",
+                            tint = if (animatedPullFraction >= 1f) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = when {
+                                animatedPullFraction >= 1f -> "Release to open Search…"
+                                animatedPullFraction > 0.15f -> "Keep pulling down to Search…"
+                                state.currentPath == "/" -> "Search files or pull down…"
+                                else -> "Search in ${state.currentPath.substringAfterLast('/')}…"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (animatedPullFraction >= 1f) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                // Animated Overscroll Pull-to-Search Expansion Progress
+                if (animatedPullFraction > 0.04f) {
+                    LinearProgressIndicator(
+                        progress = { animatedPullFraction.coerceIn(0f, 1f) },
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = Color.Transparent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp)
+                            .height(2.dp)
+                    )
+                }
+
+                // Quick Access Pinned Favorite Folders Row
+                if (pinnedFolders.isNotEmpty()) {
+                    QuickAccessPinnedRow(
+                        pinnedFolders = pinnedFolders,
+                        currentPath = state.currentPath,
+                        onSelectFolder = { viewModel.navigateTo(it.path) },
+                        onUnpinFolder = { viewModel.unpinQuickAccessPath(it.path) }
+                    )
+                }
+
                 // Horizontal Scrollable Breadcrumb Bar
                 BreadcrumbBar(
                     breadcrumbs = state.breadcrumbs,
@@ -515,94 +701,99 @@ fun ExplorerScreen(
 
                 HorizontalDivider(color = OpenListDesign.hairlineColor)
 
-                PullToRefreshBox(
-                    isRefreshing = state.isRefreshing,
-                    onRefresh = viewModel::refreshCurrentDirectory,
+                AnimatedContent(
+                    targetState = state.currentPath,
+                    transitionSpec = {
+                        (fadeIn(tween(180)) + scaleIn(initialScale = 0.96f, animationSpec = tween(180)))
+                            .togetherWith(fadeOut(tween(120)))
+                    },
+                    label = "folderTransition",
                     modifier = Modifier.fillMaxSize()
-                ) {
-                    AnimatedContent(
-                        targetState = state.currentPath,
-                        transitionSpec = {
-                            (fadeIn(tween(180)) + scaleIn(initialScale = 0.96f, animationSpec = tween(180)))
-                                .togetherWith(fadeOut(tween(120)))
-                        },
-                        label = "folderTransition"
-                    ) { _ ->
-                        when {
-                            state.isLoadingInitial && sortedItems.isEmpty() -> {
-                                if (settings.viewMode == ViewMode.LIST) {
-                                    ExplorerListSkeleton()
-                                } else {
-                                    ExplorerGridSkeleton()
-                                }
+                ) { _ ->
+                    when {
+                        state.isLoadingInitial && sortedItems.isEmpty() -> {
+                            if (settings.viewMode == ViewMode.LIST) {
+                                ExplorerListSkeleton()
+                            } else {
+                                ExplorerGridSkeleton()
                             }
-                            !state.errorMessage.isNullOrBlank() && sortedItems.isEmpty() -> {
-                                MinimalEmptyOrErrorState(
-                                    icon = Icons.Outlined.CloudOff,
-                                    title = "Unable to load folder",
-                                    subtitle = state.errorMessage.orEmpty(),
-                                    actionLabel = "Retry",
-                                    onAction = { viewModel.navigateTo(state.currentPath) },
-                                    isError = true
-                                )
-                            }
-                            sortedItems.isEmpty() -> {
-                                MinimalEmptyOrErrorState(
-                                    icon = Icons.Outlined.FolderOff,
-                                    title = "This folder is empty",
-                                    subtitle = "Upload photos, videos, or documents into this directory.",
-                                    actionLabel = "Upload Files",
-                                    onAction = { uploadPickerLauncher.launch(arrayOf("*/*")) }
-                                )
-                            }
-                            settings.viewMode == ViewMode.LIST -> {
-                                ExplorerListView(
-                                    items = sortedItems,
-                                    selectedPaths = state.selectedPaths,
-                                    progressMap = progressMap,
-                                    readme = state.readme,
-                                    readmeExpanded = readmeExpanded,
-                                    onToggleReadme = { readmeExpanded = !readmeExpanded },
-                                    isLoadingMore = state.isLoadingMore,
-                                    onNearEnd = viewModel::loadNextPageIfNeeded,
-                                    onItemClick = ::handleItemClick,
-                                    onItemLongClick = ::handleItemLongClick,
-                                    onItemMenuClick = { viewModel.showItemActions(it) }
-                                )
-                            }
-                            else -> {
-                                ExplorerGridView(
-                                    items = sortedItems,
-                                    selectedPaths = state.selectedPaths,
-                                    progressMap = progressMap,
-                                    readme = state.readme,
-                                    readmeExpanded = readmeExpanded,
-                                    onToggleReadme = { readmeExpanded = !readmeExpanded },
-                                    isLoadingMore = state.isLoadingMore,
-                                    onNearEnd = viewModel::loadNextPageIfNeeded,
-                                    onItemClick = ::handleItemClick,
-                                    onItemLongClick = ::handleItemLongClick,
-                                    onItemMenuClick = { viewModel.showItemActions(it) }
-                                )
-                            }
+                        }
+                        !state.errorMessage.isNullOrBlank() && sortedItems.isEmpty() -> {
+                            MinimalEmptyOrErrorState(
+                                icon = Icons.Outlined.CloudOff,
+                                title = "Unable to load folder",
+                                subtitle = state.errorMessage.orEmpty(),
+                                actionLabel = "Retry",
+                                onAction = { viewModel.navigateTo(state.currentPath) },
+                                isError = true
+                            )
+                        }
+                        sortedItems.isEmpty() -> {
+                            MinimalEmptyOrErrorState(
+                                icon = Icons.Outlined.FolderOff,
+                                title = "This folder is empty",
+                                subtitle = "Upload photos, videos, or add a cloud offline download.",
+                                actionLabel = "Upload Files",
+                                onAction = { uploadPickerLauncher.launch(arrayOf("*/*")) }
+                            )
+                        }
+                        settings.viewMode == ViewMode.LIST -> {
+                            ExplorerListView(
+                                listState = listState,
+                                items = sortedItems,
+                                selectedPaths = state.selectedPaths,
+                                progressMap = progressMap,
+                                readme = state.readme,
+                                readmeExpanded = readmeExpanded,
+                                onToggleReadme = { readmeExpanded = !readmeExpanded },
+                                isLoadingMore = state.isLoadingMore,
+                                onNearEnd = viewModel::loadNextPageIfNeeded,
+                                onItemClick = ::handleItemClick,
+                                onItemLongClick = ::handleItemLongClick,
+                                onItemMenuClick = { viewModel.showItemActions(it) }
+                            )
+                        }
+                        else -> {
+                            ExplorerGridView(
+                                gridState = gridState,
+                                items = sortedItems,
+                                selectedPaths = state.selectedPaths,
+                                progressMap = progressMap,
+                                readme = state.readme,
+                                readmeExpanded = readmeExpanded,
+                                onToggleReadme = { readmeExpanded = !readmeExpanded },
+                                isLoadingMore = state.isLoadingMore,
+                                onNearEnd = viewModel::loadNextPageIfNeeded,
+                                onItemClick = ::handleItemClick,
+                                onItemLongClick = ::handleItemLongClick,
+                                onItemMenuClick = { viewModel.showItemActions(it) }
+                            )
                         }
                     }
                 }
             }
 
-            // Bottom Floating Stack: Minimized Upload Progress Pill + Auto-Hiding Bottom Bar
+            // Bottom Floating Stack: Upload Pill + Built-in Audio Mini-Player Bar + Auto-Hiding Bottom Bar
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 MinimizedUploadFloatingPill(
                     state = batchUploadState,
                     onExpand = viewModel::expandUploadPopup,
                     onDismissOrCancelAll = viewModel::dismissUploadPopup
+                )
+
+                FloatingAudioMiniPlayerBar(
+                    state = audioState,
+                    onExpand = { viewModel.setNowPlayingSheetOpen(true) },
+                    onTogglePlayPause = viewModel::toggleAudioPlayPause,
+                    onNext = viewModel::skipAudioNext,
+                    onClose = viewModel::stopAudioPlayer
                 )
 
                 AnimatedVisibility(
@@ -632,14 +823,22 @@ fun ExplorerScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    .padding(horizontal = 6.dp, vertical = 8.dp),
                                 horizontalArrangement = Arrangement.SpaceEvenly
                             ) {
-                                BatchActionButton(
-                                    icon = Icons.Outlined.Download,
-                                    label = "Download",
-                                    onClick = viewModel::downloadSelectedItems
-                                )
+                                if (hasSelectedFolders) {
+                                    BatchActionButton(
+                                        icon = Icons.Outlined.PushPin,
+                                        label = "Pin",
+                                        onClick = viewModel::pinSelectedFolders
+                                    )
+                                } else {
+                                    BatchActionButton(
+                                        icon = Icons.Outlined.Download,
+                                        label = "Download",
+                                        onClick = viewModel::downloadSelectedItems
+                                    )
+                                }
                                 BatchActionButton(
                                     icon = Icons.AutoMirrored.Outlined.DriveFileMove,
                                     label = "Move",
@@ -661,9 +860,22 @@ fun ExplorerScreen(
                     } else {
                         ExplorerFloatingBottomBar(
                             activeTransferCount = activeTransferCount,
-                            onNewFolder = { viewModel.showCreateFolder(true) },
-                            onUploadFiles = { uploadPickerLauncher.launch(arrayOf("*/*")) },
-                            onOpenTransfers = onNavigateTransfers,
+                            showAddMenu = showAddActionMenu,
+                            onToggleAddMenu = { showAddActionMenu = !showAddActionMenu },
+                            onDismissAddMenu = { showAddActionMenu = false },
+                            onNewFolder = {
+                                showAddActionMenu = false
+                                viewModel.showCreateFolder(true)
+                            },
+                            onUploadFiles = {
+                                showAddActionMenu = false
+                                uploadPickerLauncher.launch(arrayOf("*/*"))
+                            },
+                            onRemoteOfflineDownload = {
+                                showAddActionMenu = false
+                                viewModel.openOfflineDownloadDialog()
+                            },
+                            onOpenTransfers = { onNavigateTransfers(0) },
                             onOpenSettings = onNavigateSettings
                         )
                     }
@@ -672,8 +884,11 @@ fun ExplorerScreen(
         }
     }
 
-    // Single-item context bottom sheet with 1.dp hairline styling
+    // Single-item context bottom sheet with 1.dp hairline styling + Pin to Quick Access
     state.actionSheetItem?.let { targetItem ->
+        val isPinned = remember(pinnedFolders, targetItem.path) {
+            pinnedFolders.any { it.path == targetItem.path }
+        }
         ModalBottomSheet(
             onDismissRequest = { viewModel.showItemActions(null) },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -707,7 +922,25 @@ fun ExplorerScreen(
 
                 val itemColors = ListItemDefaults.colors(containerColor = Color.Transparent)
 
-                if (!targetItem.isDir) {
+                if (targetItem.isDir) {
+                    ListItem(
+                        colors = itemColors,
+                        headlineContent = {
+                            Text(if (isPinned) "Unpin from Quick Access" else "Pin to Quick Access")
+                        },
+                        supportingContent = {
+                            Text("Show shortcut in Quick Access bar & Navigation Drawer")
+                        },
+                        leadingContent = {
+                            Icon(
+                                imageVector = Icons.Outlined.PushPin,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        modifier = Modifier.clickable { viewModel.togglePinFolder(targetItem) }
+                    )
+                } else {
                     ListItem(
                         colors = itemColors,
                         headlineContent = { Text("Download to Device") },
@@ -769,7 +1002,7 @@ fun ExplorerScreen(
         }
     }
 
-    // Dialogs
+    // Dialogs & Sheets
     state.passwordPromptPath?.let { protectedPath ->
         FolderPasswordDialog(
             path = protectedPath,
@@ -784,6 +1017,16 @@ fun ExplorerScreen(
             isBusy = state.isActionBusy,
             onCreate = viewModel::createFolder,
             onDismiss = { viewModel.showCreateFolder(false) }
+        )
+    }
+
+    state.offlineDownloadDialog?.let { offlineDlg ->
+        AddOfflineDownloadBottomSheet(
+            initialDestinationPath = offlineDlg.destinationPath,
+            availableTools = offlineDlg.availableTools,
+            isSubmitting = offlineDlg.isSubmitting,
+            onSubmit = viewModel::submitOfflineDownload,
+            onDismiss = viewModel::dismissOfflineDownloadDialog
         )
     }
 
@@ -830,7 +1073,7 @@ fun ExplorerScreen(
             item = videoItem,
             onBuiltIn = {
                 viewModel.setAskPlayerTarget(null)
-                onOpenMediaPlayer(videoItem)
+                onOpenVideoPlayer(videoItem)
             },
             onExternal = { viewModel.openInExternalPlayer(videoItem) },
             onDismiss = { viewModel.setAskPlayerTarget(null) }
@@ -859,11 +1102,92 @@ fun ExplorerScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun QuickAccessPinnedRow(
+    pinnedFolders: List<PinnedFolder>,
+    currentPath: String,
+    onSelectFolder: (PinnedFolder) -> Unit,
+    onUnpinFolder: (PinnedFolder) -> Unit
+) {
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        items(pinnedFolders, key = { it.path }) { pinned ->
+            val active = pinned.path == currentPath
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (active) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerLow
+                },
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (active) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    } else {
+                        OpenListDesign.hairlineColor
+                    }
+                ),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .combinedClickable(
+                        onClick = { onSelectFolder(pinned) },
+                        onLongClick = { onUnpinFolder(pinned) }
+                    )
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PushPin,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = pinned.name,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        color = if (active) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Unpin ${pinned.name}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .clickable { onUnpinFolder(pinned) }
+                            .padding(1.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ExplorerFloatingBottomBar(
     activeTransferCount: Int,
+    showAddMenu: Boolean,
+    onToggleAddMenu: () -> Unit,
+    onDismissAddMenu: () -> Unit,
     onNewFolder: () -> Unit,
     onUploadFiles: () -> Unit,
+    onRemoteOfflineDownload: () -> Unit,
     onOpenTransfers: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -896,10 +1220,10 @@ private fun ExplorerFloatingBottomBar(
             )
 
             BottomBarNavPillItem(
-                icon = Icons.Outlined.CreateNewFolder,
-                label = "Folder",
+                icon = Icons.Outlined.AddLink,
+                label = "Cloud DL",
                 selected = false,
-                onClick = onNewFolder
+                onClick = onRemoteOfflineDownload
             )
 
             BottomBarNavPillItem(
@@ -909,29 +1233,52 @@ private fun ExplorerFloatingBottomBar(
                 onClick = onOpenSettings
             )
 
-            // Primary Electric Cyan Upload Pill Button
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable(onClick = onUploadFiles)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            // Primary '+' Floating Action Menu Button (Upload Files / Remote Magnet / New Folder)
+            Box {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(onClick = onToggleAddMenu)
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.CloudUpload,
-                        contentDescription = "Upload files",
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(18.dp)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = "Quick actions menu",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "New",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
+                }
+
+                DropdownMenu(
+                    expanded = showAddMenu,
+                    onDismissRequest = onDismissAddMenu
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Upload Files") },
+                        leadingIcon = { Icon(Icons.Outlined.CloudUpload, contentDescription = null) },
+                        onClick = onUploadFiles
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Upload",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onPrimary
+                    DropdownMenuItem(
+                        text = { Text("Remote URL / Magnet Download") },
+                        leadingIcon = { Icon(Icons.Outlined.AddLink, contentDescription = null) },
+                        onClick = onRemoteOfflineDownload
+                    )
+                    DropdownMenuItem(
+                        text = { Text("New Folder") },
+                        leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, contentDescription = null) },
+                        onClick = onNewFolder
                     )
                 }
             }
@@ -957,7 +1304,7 @@ private fun BottomBarNavPillItem(
         modifier = Modifier
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
         if (badgeCount > 0) {
             BadgedBox(
@@ -994,7 +1341,7 @@ private fun BreadcrumbBar(
 
     LazyRow(
         state = rowState,
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -1047,6 +1394,7 @@ private fun BreadcrumbBar(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ExplorerListView(
+    listState: LazyListState,
     items: List<FileItem>,
     selectedPaths: Set<String>,
     progressMap: Map<String, PlaybackResumeInfo>,
@@ -1059,8 +1407,7 @@ private fun ExplorerListView(
     onItemLongClick: (FileItem) -> Unit,
     onItemMenuClick: (FileItem) -> Unit
 ) {
-    val listState = rememberLazyListState()
-    val nearEnd by remember {
+    val nearEnd by remember(listState) {
         derivedStateOf {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             val total = listState.layoutInfo.totalItemsCount
@@ -1076,7 +1423,7 @@ private fun ExplorerListView(
 
     LazyColumn(
         state = listState,
-        contentPadding = PaddingValues(top = 4.dp, bottom = 148.dp),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 188.dp),
         modifier = Modifier.fillMaxSize()
     ) {
         if (readme.isNotBlank()) {
@@ -1091,7 +1438,7 @@ private fun ExplorerListView(
 
         items(
             items = items,
-            key = { it.name },
+            key = { it.path },
             contentType = { if (it.isDir) "folder" else "file" }
         ) { item ->
             val isSelected = item.path in selectedPaths
@@ -1205,6 +1552,7 @@ private fun ExplorerListView(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ExplorerGridView(
+    gridState: LazyGridState,
     items: List<FileItem>,
     selectedPaths: Set<String>,
     progressMap: Map<String, PlaybackResumeInfo>,
@@ -1217,8 +1565,7 @@ private fun ExplorerGridView(
     onItemLongClick: (FileItem) -> Unit,
     onItemMenuClick: (FileItem) -> Unit
 ) {
-    val gridState = rememberLazyGridState()
-    val nearEnd by remember {
+    val nearEnd by remember(gridState) {
         derivedStateOf {
             val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             val total = gridState.layoutInfo.totalItemsCount
@@ -1236,7 +1583,7 @@ private fun ExplorerGridView(
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 156.dp),
         state = gridState,
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 148.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 188.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize()
@@ -1253,7 +1600,7 @@ private fun ExplorerGridView(
 
         items(
             items = items,
-            key = { it.name },
+            key = { it.path },
             contentType = { if (it.isDir) "folder" else "file" }
         ) { item ->
             val isSelected = item.path in selectedPaths

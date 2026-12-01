@@ -13,6 +13,7 @@ import com.openlist.android.data.repository.AuthRepository
 import com.openlist.android.data.repository.FileRepository
 import com.openlist.android.data.repository.PlaybackRepository
 import com.openlist.android.data.repository.SettingsRepository
+import com.openlist.android.service.AudioPlayerController
 import com.openlist.android.service.TransferManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -86,14 +87,14 @@ class AppContainer(context: Context) {
         .build()
 
     /**
-     * Dedicated Coil OkHttpClient capped at maxRequests = 8 and maxRequestsPerHost = 4
+     * Dedicated Coil OkHttpClient capped at maxRequests = 6 and maxRequestsPerHost = 3
      * so rapid thumbnail scrolling never saturates sockets, CPU decode threads, or frame pacing.
      */
     val coilOkHttpClient: OkHttpClient = streamingOkHttpClient.newBuilder()
         .dispatcher(
             Dispatcher().apply {
-                maxRequests = 8
-                maxRequestsPerHost = 4
+                maxRequests = 6
+                maxRequestsPerHost = 3
             }
         )
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -144,6 +145,12 @@ class AppContainer(context: Context) {
         sessionHolder = sessionHolder,
         apiService = apiService,
         transferHttpClient = streamingOkHttpClient,
+        scope = appScope
+    )
+
+    val audioPlayerController = AudioPlayerController(
+        context = appContext,
+        fileRepository = fileRepository,
         scope = appScope
     )
 }

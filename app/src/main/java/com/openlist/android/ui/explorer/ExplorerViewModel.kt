@@ -14,11 +14,13 @@ import com.openlist.android.domain.model.BreadcrumbSegment
 import com.openlist.android.domain.model.FileDetail
 import com.openlist.android.domain.model.FileItem
 import com.openlist.android.domain.model.OpenListException
+import com.openlist.android.domain.model.PinnedFolder
 import com.openlist.android.domain.model.PlaybackResumeInfo
 import com.openlist.android.domain.model.SearchScope
 import com.openlist.android.domain.model.ServerProfile
 import com.openlist.android.domain.model.SortConfig
 import com.openlist.android.domain.model.ViewMode
+import com.openlist.android.service.AudioPlayerController
 import com.openlist.android.service.TransferManager
 import com.openlist.android.util.FileUtils
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +32,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.flatMapLatest
@@ -79,6 +82,13 @@ data class SearchUiState(
 )
 
 @Immutable
+data class OfflineDownloadDialogState(
+    val destinationPath: String = "/",
+    val availableTools: List<String> = listOf("aria2", "qBittorrent", "SimpleHttp", "Transmission"),
+    val isSubmitting: Boolean = false
+)
+
+@Immutable
 data class ExplorerUiState(
     val currentPath: String = "/",
     val breadcrumbs: List<BreadcrumbSegment> = listOf(BreadcrumbSegment("Root", "/")),
@@ -100,6 +110,7 @@ data class ExplorerUiState(
     val passwordError: String? = null,
     val actionSheetItem: FileItem? = null,
     val showCreateFolderDialog: Boolean = false,
+    val offlineDownloadDialog: OfflineDownloadDialogState? = null,
     val renameTarget: FileItem? = null,
     val deleteTargets: List<FileItem> = emptyList(),
     val folderPicker: FolderPickerState? = null,
@@ -112,7 +123,7 @@ data class ExplorerUiState(
 }
 
 sealed interface ExplorerEvent {
-    data class ShowMessage(val message: String) : ExplorerEvent
+    data class ShowMessage(val message: String, val actionLabel: String? = null) : ExplorerEvent
     data class LaunchExternalUrl(val url: String, val mimeType: String) : ExplorerEvent
 }
 
@@ -122,7 +133,8 @@ class ExplorerViewModel(
     private val fileRepository: FileRepository,
     private val playbackRepository: PlaybackRepository,
     private val settingsRepository: SettingsRepository,
-    private val transferManager: TransferManager
+    private val transferManager: TransferManager,
+    private val audioPlayerController: AudioPlayerController
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ExplorerUiState())
@@ -139,6 +151,15 @@ class ExplorerViewModel(
     val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
     val batchUploadState = transferManager.batchUploadStateFlow
     val activeTransferCount = transferManager.activeTransferCountFlow
+    val audioPlayerState = audioPlayerController.uiState
+
+    val pinnedFolders: StateFlow<List<PinnedFolder>> = combine(
+        activeServer,
+        settings.map { it.pinnedFolders }.distinctUntilChanged()
+    ) { server, allPinned ->
+        if (server == null) emptyList()
+        else allPinned.filter { it.serverId == server.id }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val playbackProgressMap: StateFlow<Map<String, PlaybackResumeInfo>> = activeServer
         .flatMapLatest { profile ->
@@ -195,7 +216,7 @@ class ExplorerViewModel(
         items: List<FileItem>,
         sortConfig: SortConfig = settings.value.sortConfig
     ): List<FileItem> = withContext(Dispatchers.Default) {
-        FileUtils.sortItems(items.distinctBy { it.name }, sortConfig)
+        FileUtils.sortItems(items.distinctBy { it.path }, sortConfig)
     }
 
     fun navigateTo(path: String, explicitPassword: String? = null) {
@@ -284,7 +305,6 @@ class ExplorerViewModel(
         directoryLoadJob = viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true, errorMessage = null) }
 
-            // Try server-side cache refresh first; if forbidden (e.g. guest/read-only), fall back to normal list
             var result = fileRepository.listDirectory(
                 path = currentPath,
                 page = 1,
@@ -349,7 +369,7 @@ class ExplorerViewModel(
                     if (currentSnapshot.currentPath != targetPath) return@fold
                     val (merged, sortedMerged) = withContext(Dispatchers.Default) {
                         val combined = (currentSnapshot.rawItems + listing.items).distinctBy { it.path }
-                        val sorted = FileUtils.sortItems(combined.distinctBy { it.name }, settings.value.sortConfig)
+                        val sorted = FileUtils.sortItems(combined, settings.value.sortConfig)
                         combined to sorted
                     }
                     _uiState.update { cur ->
@@ -436,6 +456,137 @@ class ExplorerViewModel(
     fun switchServer(profileId: String) {
         viewModelScope.launch {
             authRepository.switchServer(profileId)
+        }
+    }
+
+    // Audio Mini-Player Controls
+    fun playAudioTrack(item: FileItem) {
+        val state = _uiState.value
+        val siblings = if (item.parentPath == state.currentPath && state.sortedItems.isNotEmpty()) {
+            state.sortedItems
+        } else {
+            listOf(item)
+        }
+        audioPlayerController.playAudioFromFolder(
+            clickedTrack = item,
+            directoryItems = siblings,
+            sortConfig = settings.value.sortConfig
+        )
+    }
+
+    fun toggleAudioPlayPause() = audioPlayerController.togglePlayPause()
+    fun skipAudioNext() = audioPlayerController.skipNext()
+    fun skipAudioPrevious() = audioPlayerController.skipPrevious()
+    fun seekAudioTo(posMs: Long) = audioPlayerController.seekTo(posMs)
+    fun toggleAudioShuffle() = audioPlayerController.toggleShuffle()
+    fun cycleAudioRepeat() = audioPlayerController.cycleRepeatMode()
+    fun playAudioQueueIndex(idx: Int) = audioPlayerController.playQueueIndex(idx)
+    fun setNowPlayingSheetOpen(open: Boolean) = audioPlayerController.setNowPlayingSheetOpen(open)
+    fun stopAudioPlayer() = audioPlayerController.stopAndDismiss()
+
+    // Pinned Quick-Access Favorite Folders
+    fun togglePinFolder(folder: FileItem) {
+        if (!folder.isDir) return
+        val server = activeServer.value ?: return
+        viewModelScope.launch {
+            val pinned = settingsRepository.togglePinFolder(server.id, folder)
+            _uiState.update { it.copy(actionSheetItem = null) }
+            _events.tryEmit(
+                ExplorerEvent.ShowMessage(
+                    if (pinned) "Pinned '${folder.name}' to Quick Access"
+                    else "Unpinned '${folder.name}' from Quick Access"
+                )
+            )
+        }
+    }
+
+    fun pinSelectedFolders() {
+        val server = activeServer.value ?: return
+        viewModelScope.launch {
+            val selectedFolders = selectedItemsOnDefault().filter { it.isDir }
+            if (selectedFolders.isEmpty()) return@launch
+            var pinnedCount = 0
+            selectedFolders.forEach { folder ->
+                if (settingsRepository.togglePinFolder(server.id, folder)) {
+                    pinnedCount++
+                }
+            }
+            clearMultiSelect()
+            _events.tryEmit(
+                ExplorerEvent.ShowMessage(
+                    if (pinnedCount > 0) "Pinned $pinnedCount folder(s) to Quick Access"
+                    else "Updated Quick Access folders"
+                )
+            )
+        }
+    }
+
+    fun unpinQuickAccessPath(path: String) {
+        val server = activeServer.value ?: return
+        viewModelScope.launch {
+            settingsRepository.unpinFolder(server.id, path)
+        }
+    }
+
+    // Remote / Offline Cloud-to-Cloud Download
+    fun openOfflineDownloadDialog() {
+        val targetPath = _uiState.value.currentPath
+        _uiState.update {
+            it.copy(
+                offlineDownloadDialog = OfflineDownloadDialogState(
+                    destinationPath = targetPath
+                )
+            )
+        }
+        viewModelScope.launch {
+            val tools = fileRepository.getAvailableOfflineTools(targetPath)
+            _uiState.update { cur ->
+                val activeDialog = cur.offlineDownloadDialog ?: return@update cur
+                cur.copy(offlineDownloadDialog = activeDialog.copy(availableTools = tools))
+            }
+        }
+    }
+
+    fun dismissOfflineDownloadDialog() {
+        _uiState.update { it.copy(offlineDownloadDialog = null) }
+    }
+
+    fun submitOfflineDownload(
+        destinationPath: String,
+        urls: List<String>,
+        tool: String,
+        deletePolicy: String
+    ) {
+        viewModelScope.launch {
+            _uiState.update { cur ->
+                val dlg = cur.offlineDownloadDialog ?: return@update cur
+                cur.copy(offlineDownloadDialog = dlg.copy(isSubmitting = true))
+            }
+            fileRepository.addOfflineDownload(
+                destinationPath = destinationPath,
+                urls = urls,
+                tool = tool,
+                deletePolicy = deletePolicy
+            ).fold(
+                onSuccess = { count ->
+                    _uiState.update { it.copy(offlineDownloadDialog = null) }
+                    _events.tryEmit(
+                        ExplorerEvent.ShowMessage(
+                            message = "Started $count cloud offline download(s)",
+                            actionLabel = "View Tasks"
+                        )
+                    )
+                },
+                onFailure = { err ->
+                    _uiState.update { cur ->
+                        val dlg = cur.offlineDownloadDialog ?: return@update cur
+                        cur.copy(offlineDownloadDialog = dlg.copy(isSubmitting = false))
+                    }
+                    _events.tryEmit(
+                        ExplorerEvent.ShowMessage(err.message ?: "Failed to add offline download")
+                    )
+                }
+            )
         }
     }
 
@@ -830,8 +981,11 @@ class ExplorerViewModel(
                 onSuccess = { (items, total) ->
                     val merged = withContext(Dispatchers.Default) {
                         val existing = _searchState.value.results
-                        val combined = if (page == 1) items else (existing + items).distinctBy { it.path }
-                        combined.distinctBy { it.name }
+                        if (page == 1) {
+                            items.distinctBy { it.path }
+                        } else {
+                            (existing + items).distinctBy { it.path }
+                        }
                     }
                     _searchState.update { cur ->
                         cur.copy(
@@ -861,7 +1015,8 @@ class ExplorerViewModel(
             fileRepository: FileRepository,
             playbackRepository: PlaybackRepository,
             settingsRepository: SettingsRepository,
-            transferManager: TransferManager
+            transferManager: TransferManager,
+            audioPlayerController: AudioPlayerController
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -870,7 +1025,8 @@ class ExplorerViewModel(
                     fileRepository = fileRepository,
                     playbackRepository = playbackRepository,
                     settingsRepository = settingsRepository,
-                    transferManager = transferManager
+                    transferManager = transferManager,
+                    audioPlayerController = audioPlayerController
                 ) as T
             }
         }

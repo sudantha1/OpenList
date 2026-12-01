@@ -53,6 +53,7 @@ data class BreadcrumbSegment(
 
 @Immutable
 data class FileItem(
+    val serverId: String = "",
     val name: String,
     val path: String,
     val parentPath: String,
@@ -75,6 +76,18 @@ data class FileItem(
 ) {
     val extension: String
         get() = if (isDir) "" else name.substringAfterLast('.', "").lowercase()
+
+    val modified: String
+        get() = modifiedRaw.ifBlank { modifiedEpochMs.toString() }
+
+    /**
+     * Deterministic cache key ("${serverId}_${item.path}_${item.modified}") so changing
+     * session tokens or signed URLs never invalidates already-cached thumbnails.
+     */
+    fun deterministicCacheKey(fallbackServerId: String = ""): String {
+        val resolvedServer = serverId.ifBlank { fallbackServerId }
+        return "${resolvedServer}_${path}_${modified}"
+    }
 }
 
 @Immutable

@@ -42,7 +42,10 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import com.openlist.android.OpenListApp
@@ -56,6 +59,7 @@ class VideoPlayerActivity : ComponentActivity() {
 
     private var isInPipState by mutableStateOf(false)
     private var backgroundAudioActive by mutableStateOf(false)
+    private var preferSoftwareDecoder by mutableStateOf(false)
     private var resumePositionOnRecreateMs by mutableLongStateOf(C.TIME_UNSET)
     private var playWhenReadyOnRecreate by mutableStateOf(true)
     private var isLandscapeLocked by mutableStateOf(false)
@@ -127,9 +131,24 @@ class VideoPlayerActivity : ComponentActivity() {
                         VideoPlayerScreen(
                             exoPlayer = activePlayer,
                             payload = payload,
+                            playlist = state.playlist,
+                            currentPlaylistIndex = state.currentPlaylistIndex,
                             isSwitchingTrack = state.isLoading,
                             hasPrevious = state.hasPrevious,
                             hasNext = state.hasNext,
+                            shuffleEnabled = state.shuffleEnabled,
+                            repeatMode = state.repeatMode,
+                            preferSoftwareDecoder = preferSoftwareDecoder,
+                            onToggleDecoderMode = ::toggleHardwareSoftwareDecoder,
+                            onSelectPlaylistItem = { item ->
+                                resumePositionOnRecreateMs = C.TIME_UNSET
+                                playWhenReadyOnRecreate = true
+                                viewModel.selectPlaylistItem(
+                                    item = item,
+                                    currentPosMs = activePlayer.currentPosition.coerceAtLeast(0L),
+                                    currentDurationMs = activePlayer.duration.coerceAtLeast(0L)
+                                )
+                            },
                             onPlayPrevious = {
                                 resumePositionOnRecreateMs = C.TIME_UNSET
                                 playWhenReadyOnRecreate = true
@@ -138,14 +157,17 @@ class VideoPlayerActivity : ComponentActivity() {
                                     activePlayer.duration.coerceAtLeast(0L)
                                 )
                             },
-                            onPlayNext = {
+                            onPlayNext = { autoEnded ->
                                 resumePositionOnRecreateMs = C.TIME_UNSET
                                 playWhenReadyOnRecreate = true
                                 viewModel.playNext(
-                                    activePlayer.currentPosition.coerceAtLeast(0L),
-                                    activePlayer.duration.coerceAtLeast(0L)
+                                    currentPosMs = activePlayer.currentPosition.coerceAtLeast(0L),
+                                    currentDurationMs = activePlayer.duration.coerceAtLeast(0L),
+                                    autoTriggeredOnEnd = autoEnded
                                 )
                             },
+                            onToggleShuffle = viewModel::toggleShuffle,
+                            onCycleRepeatMode = viewModel::cycleRepeatMode,
                             initialOverridePositionMs = resumePositionOnRecreateMs,
                             initialPlayWhenReady = playWhenReadyOnRecreate,
                             isInPipMode = isInPipState,
@@ -194,27 +216,58 @@ class VideoPlayerActivity : ComponentActivity() {
         configureImmersiveSystemBars()
     }
 
+    private fun toggleHardwareSoftwareDecoder() {
+        val currentPlayer = exoPlayer
+        if (currentPlayer != null) {
+            resumePositionOnRecreateMs = currentPlayer.currentPosition.coerceAtLeast(0L)
+            playWhenReadyOnRecreate = currentPlayer.playWhenReady
+        }
+        releasePlayerStrictly()
+        preferSoftwareDecoder = !preferSoftwareDecoder
+        ensurePlayerInitialized()
+    }
+
     private fun ensurePlayerInitialized() {
         if (exoPlayer != null) return
         val app = application as OpenListApp
-        val player = createExoPlayer(app)
+        val player = createExoPlayer(app, preferSoftware = preferSoftwareDecoder)
         exoPlayer = player
         mediaSession = MediaSession.Builder(this, player)
             .setId("openlist_player_session_${System.currentTimeMillis()}")
             .build()
     }
 
-    private fun createExoPlayer(app: OpenListApp): ExoPlayer {
+    private fun createExoPlayer(app: OpenListApp, preferSoftware: Boolean): ExoPlayer {
         val okHttpFactory = OkHttpDataSource.Factory(app.container.streamingOkHttpClient)
         val dataSourceFactory = DefaultDataSource.Factory(this, okHttpFactory)
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+
+        val renderersFactory = DefaultRenderersFactory(this)
+            .setEnableDecoderFallback(true)
+            .apply {
+                if (preferSoftware) {
+                    setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+                        val codecs = MediaCodecSelector.DEFAULT.getDecoderInfos(
+                            mimeType,
+                            requiresSecureDecoder,
+                            requiresTunnelingDecoder
+                        )
+                        val swFirst = codecs.sortedByDescending { info: MediaCodecInfo ->
+                            info.softwareOnly ||
+                                info.name.startsWith("c2.android.", ignoreCase = true) ||
+                                info.name.startsWith("OMX.google.", ignoreCase = true)
+                        }
+                        swFirst
+                    }
+                }
+            }
 
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
-        return ExoPlayer.Builder(this)
+        return ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttrs, true)
             .setWakeMode(C.WAKE_MODE_NETWORK)

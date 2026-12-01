@@ -10,15 +10,18 @@ import com.openlist.android.domain.model.TransferStatus
 import com.openlist.android.domain.model.TransferTask
 import com.openlist.android.service.TransferManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Immutable
 data class LocalTransfersUiState(
@@ -30,9 +33,15 @@ data class LocalTransfersUiState(
 @Immutable
 data class OfflineTasksUiState(
     val tasks: List<OfflineTask> = emptyList(),
+    val availableTools: List<String> = listOf("aria2", "qBittorrent", "SimpleHttp", "Transmission"),
+    val showAddDialog: Boolean = false,
+    val isSubmittingAdd: Boolean = false,
     val isLoading: Boolean = false,
     val errorMessage: String? = null
-)
+) {
+    val hasActiveTasks: Boolean
+        get() = tasks.any { !it.isDone }
+}
 
 class TransfersViewModel(
     private val transferManager: TransferManager,
@@ -57,28 +66,77 @@ class TransfersViewModel(
     private val _offlineState = MutableStateFlow(OfflineTasksUiState())
     val offlineState: StateFlow<OfflineTasksUiState> = _offlineState.asStateFlow()
 
-    fun loadOfflineTasks() {
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val messages = _messages.asSharedFlow()
+
+    fun loadOfflineTasks(silent: Boolean = false) {
         viewModelScope.launch {
-            _offlineState.update { it.copy(isLoading = true, errorMessage = null) }
+            if (!silent) {
+                _offlineState.update { it.copy(isLoading = true, errorMessage = null) }
+            }
             fileRepository.getOfflineDownloadTasks().fold(
                 onSuccess = { items ->
-                    val uniqueNamed = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    val uniqueItems = withContext(Dispatchers.Default) {
                         items.mapIndexed { index, task ->
-                            val cleanName = task.name.ifBlank { task.id.ifBlank { "task_$index" } }
-                            task.copy(name = cleanName)
-                        }.distinctBy { it.name }
+                            val cleanId = task.id.ifBlank { "${task.name}_$index" }
+                            val cleanName = task.name.ifBlank { cleanId }
+                            task.copy(id = cleanId, name = cleanName)
+                        }.distinctBy { it.path }
                     }
                     _offlineState.update {
-                        it.copy(tasks = uniqueNamed, isLoading = false, errorMessage = null)
+                        it.copy(tasks = uniqueItems, isLoading = false, errorMessage = null)
                     }
                 },
                 onFailure = { err ->
                     _offlineState.update {
                         it.copy(
                             isLoading = false,
-                            errorMessage = err.message ?: "Unable to fetch server offline tasks"
+                            errorMessage = if (silent && it.tasks.isNotEmpty()) {
+                                null
+                            } else {
+                                err.message ?: "Unable to fetch server offline tasks"
+                            }
                         )
                     }
+                }
+            )
+        }
+    }
+
+    fun openAddOfflineDialog() {
+        _offlineState.update { it.copy(showAddDialog = true) }
+        viewModelScope.launch {
+            val tools = fileRepository.getAvailableOfflineTools("/")
+            _offlineState.update { it.copy(availableTools = tools) }
+        }
+    }
+
+    fun dismissAddOfflineDialog() {
+        _offlineState.update { it.copy(showAddDialog = false, isSubmittingAdd = false) }
+    }
+
+    fun submitOfflineDownload(
+        destinationPath: String,
+        urls: List<String>,
+        tool: String,
+        deletePolicy: String
+    ) {
+        viewModelScope.launch {
+            _offlineState.update { it.copy(isSubmittingAdd = true) }
+            fileRepository.addOfflineDownload(
+                destinationPath = destinationPath,
+                urls = urls,
+                tool = tool,
+                deletePolicy = deletePolicy
+            ).fold(
+                onSuccess = { count ->
+                    _offlineState.update { it.copy(isSubmittingAdd = false, showAddDialog = false) }
+                    _messages.tryEmit("Added $count cloud offline download task(s)")
+                    loadOfflineTasks(silent = false)
+                },
+                onFailure = { err ->
+                    _offlineState.update { it.copy(isSubmittingAdd = false) }
+                    _messages.tryEmit(err.message ?: "Failed to add offline download")
                 }
             )
         }

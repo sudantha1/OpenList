@@ -35,7 +35,7 @@ object FileUtils {
 
     /**
      * Bitmap-decodable image formats eligible for direct /d{urlEncodedFullPath} thumbnail fallback
-     * via Coil (300x300 INEXACT + hardware bitmaps) when the server does not return item.thumb.
+     * via Coil (256x256 INEXACT + RGB_565 + hardware bitmaps) when the server omits item.thumb.
      */
     private val PREVIEWABLE_IMAGE_EXTS = setOf(
         "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif"
@@ -131,6 +131,7 @@ object FileUtils {
     }
 
     fun buildFileItem(
+        serverId: String = "",
         name: String,
         path: String,
         parentPath: String,
@@ -161,6 +162,7 @@ object FileUtils {
         val badge = computeBadgeLabel(name, isDir, category)
 
         return FileItem(
+            serverId = serverId,
             name = name,
             path = path,
             parentPath = parentPath,
@@ -226,14 +228,6 @@ object FileUtils {
         return if (trimmed.startsWith("/")) "$base$trimmed" else "$base/$trimmed"
     }
 
-    /**
-     * Thumbnail resolution policy:
-     * 1. If server-provided [rawThumb] is non-empty, resolve relative/absolute URL against [serverUrl].
-     * 2. Else if file is a previewable raster image (jpg/jpeg/png/webp/gif/bmp/heic/heif), construct
-     *    {baseUrl}/d{urlEncodedFullPath} (including ?sign=... when signed) for downsampled 300x300 Coil loading.
-     * 3. Else (including Videos without server thumbnails), return "" so UI shows clean vector fallback
-     *    without downloading heavy video streams on the device.
-     */
     fun resolveItemThumbnailUrl(
         serverUrl: String,
         fullPath: String,
@@ -392,7 +386,7 @@ object FileUtils {
         val minutes = (totalSeconds % 3600L) / 60L
         val seconds = totalSeconds % 60L
         return if (hours > 0L) {
-            String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
+            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
         } else {
             String.format(Locale.US, "%02d:%02d", minutes, seconds)
         }

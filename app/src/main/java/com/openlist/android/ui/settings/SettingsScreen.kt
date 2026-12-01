@@ -255,7 +255,7 @@ fun SettingsScreen(
                 title = "Cache & Storage"
             ) {
                 CacheMetricRow(
-                    label = "Coil Image Cache (Memory + Disk)",
+                    label = "Persistent Media Cache (filesDir + Memory)",
                     value = cacheStats.formattedImageCache
                 )
                 CacheMetricRow(
@@ -366,7 +366,7 @@ private fun SettingsSectionCard(
     content: @Composable () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, OpenListDesign.hairlineColor),
         modifier = Modifier.fillMaxWidth()

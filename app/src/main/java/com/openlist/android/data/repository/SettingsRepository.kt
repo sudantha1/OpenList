@@ -3,11 +3,14 @@ package com.openlist.android.data.repository
 import android.content.Context
 import coil.ImageLoader
 import coil.annotation.ExperimentalCoilApi
+import com.openlist.android.OpenListApp
 import com.openlist.android.data.local.datastore.PreferencesManager
 import com.openlist.android.data.local.db.DirectoryCacheDao
 import com.openlist.android.data.local.db.OpenListDatabase
 import com.openlist.android.domain.model.AppSettings
 import com.openlist.android.domain.model.CacheStats
+import com.openlist.android.domain.model.FileItem
+import com.openlist.android.domain.model.PinnedFolder
 import com.openlist.android.domain.model.SortConfig
 import com.openlist.android.domain.model.ThemeMode
 import com.openlist.android.domain.model.VideoPlayerMode
@@ -59,10 +62,48 @@ class SettingsRepository(
         preferencesManager.updateSettings { it.copy(backgroundAudioEnabled = enabled) }
     }
 
+    suspend fun togglePinFolder(serverId: String, folder: FileItem): Boolean {
+        val normPath = FileUtils.normalizePath(folder.path)
+        var wasAdded = false
+        preferencesManager.updateSettings { current ->
+            val exists = current.pinnedFolders.any {
+                it.serverId == serverId && it.path == normPath
+            }
+            val nextList = if (exists) {
+                wasAdded = false
+                current.pinnedFolders.filterNot { it.serverId == serverId && it.path == normPath }
+            } else {
+                wasAdded = true
+                current.pinnedFolders + PinnedFolder(
+                    serverId = serverId,
+                    name = folder.name.ifBlank { normPath.substringAfterLast('/').ifBlank { "Root" } },
+                    path = normPath,
+                    pinnedAt = System.currentTimeMillis()
+                )
+            }
+            current.copy(pinnedFolders = nextList)
+        }
+        return wasAdded
+    }
+
+    suspend fun unpinFolder(serverId: String, path: String) {
+        val normPath = FileUtils.normalizePath(path)
+        preferencesManager.updateSettings { current ->
+            current.copy(
+                pinnedFolders = current.pinnedFolders.filterNot {
+                    it.serverId == serverId && it.path == normPath
+                }
+            )
+        }
+    }
+
     @OptIn(ExperimentalCoilApi::class)
     suspend fun getCacheStats(imageLoader: ImageLoader): CacheStats = withContext(Dispatchers.IO) {
         val memBytes = imageLoader.memoryCache?.size?.toLong() ?: 0L
-        val diskBytes = imageLoader.diskCache?.size ?: 0L
+        val persistentMediaDir = File(context.filesDir, OpenListApp.PERSISTENT_MEDIA_CACHE_DIR)
+        val recursiveDiskBytes = directorySize(persistentMediaDir)
+        val coilJournalBytes = imageLoader.diskCache?.size ?: 0L
+        val diskBytes = maxOf(recursiveDiskBytes, coilJournalBytes)
 
         val dbBase = context.getDatabasePath(OpenListDatabase.DB_NAME)
         val dbFiles = listOf(
@@ -93,7 +134,11 @@ class SettingsRepository(
     @OptIn(ExperimentalCoilApi::class)
     suspend fun clearCaches(imageLoader: ImageLoader) = withContext(Dispatchers.IO) {
         imageLoader.memoryCache?.clear()
-        imageLoader.diskCache?.clear()
+        runCatching { imageLoader.diskCache?.clear() }
+        val persistentMediaDir = File(context.filesDir, OpenListApp.PERSISTENT_MEDIA_CACHE_DIR)
+        if (persistentMediaDir.exists()) {
+            persistentMediaDir.listFiles()?.forEach { it.deleteRecursively() }
+        }
         directoryCacheDao.clearAllFiles()
         directoryCacheDao.clearAllMeta()
         File(context.cacheDir, "previews").deleteRecursively()

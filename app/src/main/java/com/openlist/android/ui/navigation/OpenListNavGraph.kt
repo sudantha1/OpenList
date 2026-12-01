@@ -5,7 +5,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,11 +20,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.SwapVert
@@ -30,21 +35,29 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -57,10 +70,13 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.openlist.android.R
 import com.openlist.android.di.AppContainer
+import com.openlist.android.domain.model.ServerStorageUsage
 import com.openlist.android.ui.auth.AuthScreen
 import com.openlist.android.ui.auth.AuthViewModel
 import com.openlist.android.ui.components.BatchUploadBottomSheet
+import com.openlist.android.ui.components.FloatingAudioMiniPlayerBar
 import com.openlist.android.ui.components.MinimizedUploadFloatingPill
+import com.openlist.android.ui.components.NowPlayingBottomSheet
 import com.openlist.android.ui.explorer.ExplorerScreen
 import com.openlist.android.ui.explorer.ExplorerViewModel
 import com.openlist.android.ui.gallery.GalleryViewModel
@@ -82,6 +98,7 @@ object Routes {
     const val AUTH_EDIT = "auth?profileId={profileId}"
     const val EXPLORER = "explorer"
     const val TRANSFERS = "transfers"
+    const val TRANSFERS_TAB = "transfers?tab={tab}"
     const val SETTINGS = "settings"
     const val GALLERY = "gallery?dir={dir}&file={file}"
     const val DOCUMENT = "document?path={path}"
@@ -89,6 +106,8 @@ object Routes {
 
     fun authRoute(profileId: String? = null): String =
         if (profileId.isNullOrBlank()) AUTH else "auth?profileId=${Uri.encode(profileId)}"
+
+    fun transfersRoute(tab: Int = 0): String = "transfers?tab=$tab"
 
     fun galleryRoute(dirPath: String, filePath: String): String =
         "gallery?dir=${Uri.encode(dirPath)}&file=${Uri.encode(filePath)}"
@@ -116,10 +135,27 @@ fun OpenListNavGraph(
     val allProfiles by container.authRepository.profilesFlow.collectAsStateWithLifecycle()
     val activeTransferCount by container.transferManager.activeTransferCountFlow.collectAsStateWithLifecycle()
     val batchUploadState by container.transferManager.batchUploadStateFlow.collectAsStateWithLifecycle()
+    val audioState by container.audioPlayerController.uiState.collectAsStateWithLifecycle()
     val settings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle()
+
+    var drawerNavigatePath by remember { mutableStateOf<String?>(null) }
+    var storageUsage by remember { mutableStateOf<ServerStorageUsage?>(null) }
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route.orEmpty()
+
+    val pinnedFoldersForActive = remember(activeProfile, settings.pinnedFolders) {
+        val srvId = activeProfile?.id ?: return@remember emptyList()
+        settings.pinnedFolders.filter { it.serverId == srvId }
+    }
+
+    LaunchedEffect(activeProfile?.id, activeProfile?.token, activeProfile?.serverUrl) {
+        storageUsage = if (activeProfile != null) {
+            container.fileRepository.getServerStorageUsage()
+        } else {
+            null
+        }
+    }
 
     LaunchedEffect(activeProfile, currentRoute) {
         if (activeProfile == null && !currentRoute.startsWith(Routes.AUTH)) {
@@ -131,17 +167,15 @@ fun OpenListNavGraph(
 
     LaunchedEffect(openTransfersTrigger) {
         if (openTransfersTrigger > 0 && activeProfile != null) {
-            navController.navigate(Routes.TRANSFERS) {
+            navController.navigate(Routes.transfersRoute(0)) {
                 launchSingleTop = true
             }
         }
     }
 
-    val drawerGesturesEnabled = currentRoute in setOf(
-        Routes.EXPLORER,
-        Routes.TRANSFERS,
-        Routes.SETTINGS
-    )
+    val drawerGesturesEnabled = currentRoute == Routes.EXPLORER ||
+        currentRoute.startsWith(Routes.TRANSFERS) ||
+        currentRoute == Routes.SETTINGS
 
     val startDestination = if (activeProfile != null) Routes.EXPLORER else Routes.AUTH
 
@@ -186,6 +220,56 @@ fun OpenListNavGraph(
                         }
                     }
 
+                    // Server Storage Usage Indicator (gracefully hidden if non-admin or unavailable)
+                    storageUsage?.takeIf { it.isAvailable }?.let { quota ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            border = BorderStroke(1.dp, OpenListDesign.hairlineColor),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Server Storage",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "${(quota.usedFraction * 100f).toInt()}%",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { quota.usedFraction },
+                                    color = MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                )
+                                Text(
+                                    text = quota.formattedSummary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+
                     HorizontalDivider(
                         color = OpenListDesign.hairlineColor,
                         modifier = Modifier.padding(vertical = 8.dp)
@@ -213,10 +297,10 @@ fun OpenListNavGraph(
                                 Badge { Text(activeTransferCount.toString()) }
                             }
                         },
-                        selected = currentRoute == Routes.TRANSFERS,
+                        selected = currentRoute.startsWith(Routes.TRANSFERS),
                         onClick = {
                             scope.launch { drawerState.close() }
-                            navController.navigate(Routes.TRANSFERS) {
+                            navController.navigate(Routes.transfersRoute(0)) {
                                 launchSingleTop = true
                             }
                         },
@@ -235,6 +319,74 @@ fun OpenListNavGraph(
                         },
                         modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
                     )
+
+                    // Pinned Quick Access Folders in Navigation Drawer
+                    if (pinnedFoldersForActive.isNotEmpty()) {
+                        HorizontalDivider(
+                            color = OpenListDesign.hairlineColor,
+                            modifier = Modifier.padding(vertical = 10.dp)
+                        )
+                        Text(
+                            text = "QUICK ACCESS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 28.dp, vertical = 4.dp)
+                        )
+                        pinnedFoldersForActive.forEach { pinned ->
+                            NavigationDrawerItem(
+                                icon = {
+                                    Icon(
+                                        Icons.Outlined.PushPin,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                label = {
+                                    Column {
+                                        Text(
+                                            text = pinned.name,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = pinned.path,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                },
+                                badge = {
+                                    IconButton(
+                                        onClick = {
+                                            val srvId = activeProfile?.id ?: return@IconButton
+                                            scope.launch {
+                                                container.settingsRepository.unpinFolder(srvId, pinned.path)
+                                            }
+                                        },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Close,
+                                            contentDescription = "Unpin folder",
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                },
+                                selected = false,
+                                onClick = {
+                                    scope.launch { drawerState.close() }
+                                    drawerNavigatePath = pinned.path
+                                    navController.navigate(Routes.EXPLORER) {
+                                        popUpTo(Routes.EXPLORER) { inclusive = false }
+                                        launchSingleTop = true
+                                    }
+                                },
+                                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                            )
+                        }
+                    }
 
                     if (allProfiles.isNotEmpty()) {
                         HorizontalDivider(
@@ -361,22 +513,27 @@ fun OpenListNavGraph(
                             fileRepository = container.fileRepository,
                             playbackRepository = container.playbackRepository,
                             settingsRepository = container.settingsRepository,
-                            transferManager = container.transferManager
+                            transferManager = container.transferManager,
+                            audioPlayerController = container.audioPlayerController
                         )
                     )
                     ExplorerScreen(
                         viewModel = explorerVm,
                         pendingSharedUris = pendingSharedUris,
                         onConsumeSharedUris = onConsumeSharedUris,
+                        externalNavigatePath = drawerNavigatePath,
+                        onConsumeExternalNavigatePath = { drawerNavigatePath = null },
                         onOpenDrawer = { scope.launch { drawerState.open() } },
                         onAddServer = { navController.navigate(Routes.authRoute()) },
-                        onNavigateTransfers = {
-                            navController.navigate(Routes.TRANSFERS) { launchSingleTop = true }
+                        onNavigateTransfers = { initialTab ->
+                            navController.navigate(Routes.transfersRoute(initialTab)) {
+                                launchSingleTop = true
+                            }
                         },
                         onNavigateSettings = {
                             navController.navigate(Routes.SETTINGS) { launchSingleTop = true }
                         },
-                        onOpenMediaPlayer = { item ->
+                        onOpenVideoPlayer = { item ->
                             context.startActivity(
                                 VideoPlayerActivity.createIntent(context, item.path)
                             )
@@ -393,7 +550,16 @@ fun OpenListNavGraph(
                     )
                 }
 
-                composable(Routes.TRANSFERS) {
+                composable(
+                    route = Routes.TRANSFERS_TAB,
+                    arguments = listOf(
+                        navArgument("tab") {
+                            type = NavType.IntType
+                            defaultValue = 0
+                        }
+                    )
+                ) { entry ->
+                    val tabIndex = entry.arguments?.getInt("tab") ?: 0
                     val transfersVm: TransfersViewModel = viewModel(
                         factory = TransfersViewModel.factory(
                             transferManager = container.transferManager,
@@ -402,6 +568,7 @@ fun OpenListNavGraph(
                     )
                     TransfersScreen(
                         viewModel = transfersVm,
+                        initialTab = tabIndex,
                         onOpenDrawer = { scope.launch { drawerState.open() } }
                     )
                 }
@@ -489,28 +656,58 @@ fun OpenListNavGraph(
                 }
             }
 
-            // Show floating upload pill on non-Explorer, non-Gallery screens as well when minimized
-            if (currentRoute != Routes.EXPLORER && !currentRoute.startsWith("gallery")) {
-                MinimizedUploadFloatingPill(
-                    state = batchUploadState,
-                    onExpand = container.transferManager::expandUploadPopup,
-                    onDismissOrCancelAll = container.transferManager::dismissUploadPopup,
+            // Show floating upload pill + audio mini-player on non-Explorer, non-Gallery screens
+            if (currentRoute != Routes.EXPLORER &&
+                !currentRoute.startsWith("gallery") &&
+                !currentRoute.startsWith(Routes.AUTH)
+            ) {
+                Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                )
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MinimizedUploadFloatingPill(
+                        state = batchUploadState,
+                        onExpand = container.transferManager::expandUploadPopup,
+                        onDismissOrCancelAll = container.transferManager::dismissUploadPopup
+                    )
+                    FloatingAudioMiniPlayerBar(
+                        state = audioState,
+                        onExpand = { container.audioPlayerController.setNowPlayingSheetOpen(true) },
+                        onTogglePlayPause = container.audioPlayerController::togglePlayPause,
+                        onNext = container.audioPlayerController::skipNext,
+                        onClose = container.audioPlayerController::stopAndDismiss
+                    )
+                }
             }
 
-            // Global Real-Time Batch Upload Modal BottomSheet
+            // Global Expandable Batch Upload Queue Modal
             BatchUploadBottomSheet(
                 state = batchUploadState,
                 onMinimize = container.transferManager::minimizeUploadPopup,
-                onDismissFinished = container.transferManager::dismissUploadPopup,
+                onDismiss = container.transferManager::dismissUploadPopup,
                 onCancelTask = container.transferManager::cancelTask,
                 onRetryTask = container.transferManager::resumeOrRetryTask,
-                onCancelBatch = container.transferManager::cancelAllUploads
+                onCancelAll = container.transferManager::cancelAllUploads
             )
+
+            // Global Now Playing Audio Bottom Sheet
+            if (audioState.isNowPlayingSheetOpen && audioState.currentTrack != null) {
+                NowPlayingBottomSheet(
+                    state = audioState,
+                    onTogglePlayPause = container.audioPlayerController::togglePlayPause,
+                    onPrevious = container.audioPlayerController::skipPrevious,
+                    onNext = container.audioPlayerController::skipNext,
+                    onSeekTo = container.audioPlayerController::seekTo,
+                    onToggleShuffle = container.audioPlayerController::toggleShuffle,
+                    onCycleRepeat = container.audioPlayerController::cycleRepeatMode,
+                    onSelectQueueIndex = container.audioPlayerController::playQueueIndex,
+                    onDismiss = { container.audioPlayerController.setNowPlayingSheetOpen(false) }
+                )
+            }
         }
     }
 }

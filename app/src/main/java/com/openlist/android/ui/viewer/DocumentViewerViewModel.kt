@@ -9,21 +9,27 @@ import com.openlist.android.domain.model.FileItem
 import com.openlist.android.service.TransferManager
 import com.openlist.android.util.FileUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import java.nio.charset.StandardCharsets
 
 @Immutable
 data class DocumentLine(
     val name: String,
     val numberLabel: String,
     val text: String
-)
+) {
+    val path: String
+        get() = name
+}
 
 @Immutable
 data class DocumentViewerUiState(
@@ -43,6 +49,10 @@ data class DocumentViewerUiState(
     val totalBytes: Long = 0L,
     val formattedTotalBytes: String = "",
     val isLoading: Boolean = true,
+    val isEditing: Boolean = false,
+    val editContent: String = "",
+    val originalEditBaseline: String = "",
+    val isSaving: Boolean = false,
     val errorMessage: String? = null
 ) {
     val displayedText: String
@@ -51,6 +61,13 @@ data class DocumentViewerUiState(
         } else {
             rawContent
         }
+
+    val hasUnsavedChanges: Boolean
+        get() = isEditing && editContent != originalEditBaseline
+}
+
+sealed interface DocumentViewerEvent {
+    data class ShowMessage(val message: String) : DocumentViewerEvent
 }
 
 class DocumentViewerViewModel(
@@ -69,6 +86,9 @@ class DocumentViewerViewModel(
     )
     val uiState: StateFlow<DocumentViewerUiState> = _uiState.asStateFlow()
 
+    private val _events = MutableSharedFlow<DocumentViewerEvent>(extraBufferCapacity = 4)
+    val events = _events.asSharedFlow()
+
     init {
         loadDocument()
     }
@@ -82,6 +102,7 @@ class DocumentViewerViewModel(
             _uiState.update {
                 it.copy(
                     isLoading = true,
+                    isEditing = false,
                     errorMessage = null,
                     isMarkdownFile = isMd,
                     isJsonFile = isJson,
@@ -93,7 +114,7 @@ class DocumentViewerViewModel(
             fileRepository.fetchTextPreview(filePath).fold(
                 onSuccess = { preview ->
                     val (formattedJson, builtLines, formattedSize) = withContext(Dispatchers.Default) {
-                        val jsonStr = if (isJson) {
+                        val jsonStr = if (isJson && !preview.isTruncated) {
                             runCatching {
                                 val elem = prettyJson.parseToJsonElement(preview.content)
                                 prettyJson.encodeToString(JsonElement.serializer(), elem)
@@ -132,6 +153,131 @@ class DocumentViewerViewModel(
                             errorMessage = err.message ?: "Unable to load document preview"
                         )
                     }
+                }
+            )
+        }
+    }
+
+    fun enterEditMode() {
+        val cur = _uiState.value
+        if (cur.isLoading || cur.isSaving) return
+
+        if (!cur.isTruncated) {
+            val initialText = cur.displayedText
+            _uiState.update {
+                it.copy(
+                    isEditing = true,
+                    renderMarkdown = false,
+                    editContent = initialText,
+                    originalEditBaseline = initialText
+                )
+            }
+            return
+        }
+
+        // Load full UTF-8 document up to MAX_TEXT_EDIT_BYTES so truncated preview never clobbers tail bytes
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            fileRepository.fetchTextPreview(
+                filePath = filePath,
+                maxBytes = FileRepository.MAX_TEXT_EDIT_BYTES
+            ).fold(
+                onSuccess = { fullPreview ->
+                    if (fullPreview.isTruncated) {
+                        _uiState.update { it.copy(isLoading = false) }
+                        _events.tryEmit(
+                            DocumentViewerEvent.ShowMessage(
+                                "File exceeds 4 MB safe in-memory editor limit; download to edit locally"
+                            )
+                        )
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                rawContent = fullPreview.content,
+                                isTruncated = false,
+                                isEditing = true,
+                                renderMarkdown = false,
+                                editContent = fullPreview.content,
+                                originalEditBaseline = fullPreview.content
+                            )
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(isLoading = false) }
+                    _events.tryEmit(
+                        DocumentViewerEvent.ShowMessage(err.message ?: "Unable to load full file for editing")
+                    )
+                }
+            )
+        }
+    }
+
+    fun updateEditContent(newText: String) {
+        _uiState.update { it.copy(editContent = newText) }
+    }
+
+    fun cancelEditMode() {
+        _uiState.update {
+            it.copy(
+                isEditing = false,
+                editContent = "",
+                originalEditBaseline = ""
+            )
+        }
+    }
+
+    fun saveEditedDocument() {
+        val cur = _uiState.value
+        if (!cur.isEditing || cur.isSaving) return
+        val contentToSave = cur.editContent
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true) }
+            fileRepository.saveTextFile(filePath, contentToSave).fold(
+                onSuccess = {
+                    val (formattedJson, builtLines, newSizeStr) = withContext(Dispatchers.Default) {
+                        val newByteLen = contentToSave.toByteArray(StandardCharsets.UTF_8).size.toLong()
+                        val jsonStr = if (cur.isJsonFile) {
+                            runCatching {
+                                val elem = prettyJson.parseToJsonElement(contentToSave)
+                                prettyJson.encodeToString(JsonElement.serializer(), elem)
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
+                        val activeText = if (cur.isJsonFile && cur.prettyPrintJson && jsonStr != null) {
+                            jsonStr
+                        } else {
+                            contentToSave
+                        }
+                        Triple(jsonStr, buildDocumentLines(activeText), FileUtils.formatBytes(newByteLen))
+                    }
+
+                    _uiState.update {
+                        it.copy(
+                            rawContent = contentToSave,
+                            formattedJsonContent = formattedJson,
+                            lines = builtLines,
+                            totalBytes = contentToSave.toByteArray(StandardCharsets.UTF_8).size.toLong(),
+                            formattedTotalBytes = newSizeStr,
+                            isTruncated = false,
+                            isEditing = false,
+                            isSaving = false,
+                            editContent = "",
+                            originalEditBaseline = ""
+                        )
+                    }
+                    _events.tryEmit(
+                        DocumentViewerEvent.ShowMessage("Saved '${cur.fileName}' to OpenList server")
+                    )
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(isSaving = false) }
+                    _events.tryEmit(
+                        DocumentViewerEvent.ShowMessage(err.message ?: "Failed to save file to server")
+                    )
                 }
             )
         }

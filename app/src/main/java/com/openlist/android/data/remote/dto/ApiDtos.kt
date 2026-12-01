@@ -103,7 +103,7 @@ data class FsGetData(
 @Serializable
 data class FsDirsRequest(
     val path: String,
-    val password: String = "",
+    val password: String = "" ,
     @SerialName("force_root")
     val forceRoot: Boolean = false
 )
@@ -168,6 +168,20 @@ data class FsRemoveRequest(
 )
 
 @Serializable
+data class AddOfflineDownloadRequest(
+    val urls: List<String>,
+    val path: String,
+    val tool: String,
+    @SerialName("delete_policy")
+    val deletePolicy: String = "delete_on_upload_succeed"
+)
+
+@Serializable
+data class AddOfflineDownloadData(
+    val tasks: List<OfflineTaskDto>? = null
+)
+
+@Serializable
 data class OfflineTaskDto(
     val id: String = "",
     val name: String = "",
@@ -180,4 +194,32 @@ data class OfflineTaskDto(
     @SerialName("total_bytes")
     val totalBytes: Long = 0L,
     val error: String = ""
+)
+
+@Serializable
+data class StorageDetailsDto(
+    @SerialName("total_space")
+    val totalSpace: Long = 0L,
+    @SerialName("used_space")
+    val usedSpace: Long = 0L,
+    @SerialName("free_space")
+    val freeSpace: Long = 0L
+)
+
+@Serializable
+data class StorageItemDto(
+    val id: Long = 0L,
+    @SerialName("mount_path")
+    val mountPath: String = "",
+    val driver: String = "",
+    val status: String = "",
+    val disabled: Boolean = false,
+    @SerialName("mount_details")
+    val mountDetails: StorageDetailsDto? = null
+)
+
+@Serializable
+data class StorageListData(
+    val content: List<StorageItemDto>? = null,
+    val total: Int = 0
 )

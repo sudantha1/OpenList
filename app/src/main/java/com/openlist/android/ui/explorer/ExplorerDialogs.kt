@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,12 +21,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Lock
@@ -51,6 +56,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,9 +67,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -72,8 +81,10 @@ import androidx.compose.ui.unit.dp
 import com.openlist.android.domain.model.FileItem
 import com.openlist.android.domain.model.SearchScope
 import com.openlist.android.ui.components.FileThumbnailOrIcon
+import com.openlist.android.ui.theme.OpenListDesign
 import com.openlist.android.util.QrCodeGenerator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -111,7 +122,7 @@ fun FolderPasswordDialog(
                     Text(
                         text = errorMessage,
                         color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.colorScheme.bodySmall
                     )
                 }
             }
@@ -355,7 +366,7 @@ fun FolderPickerDialog(
                                 .fillMaxWidth()
                                 .heightIn(min = 120.dp, max = 260.dp)
                         ) {
-                            items(state.directories, key = { it.name }) { folder ->
+                            items(state.directories, key = { it.path }) { folder ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -532,18 +543,16 @@ fun VideoPlayerChoiceDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Play Video With…") },
+        title = { Text("Open Video") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = item.name,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(4.dp))
-                OutlinedButton(
+                Button(
                     onClick = onBuiltIn,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -571,6 +580,179 @@ fun VideoPlayerChoiceDialog(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+fun AddOfflineDownloadBottomSheet(
+    initialDestinationPath: String,
+    availableTools: List<String>,
+    isSubmitting: Boolean,
+    onSubmit: (destinationPath: String, urls: List<String>, tool: String, deletePolicy: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var destinationPath by rememberSaveable(initialDestinationPath) {
+        mutableStateOf(initialDestinationPath.ifBlank { "/" })
+    }
+    var urlsText by rememberSaveable { mutableStateOf("") }
+    var selectedTool by rememberSaveable(availableTools) {
+        mutableStateOf(availableTools.firstOrNull().orEmpty().ifBlank { "aria2" })
+    }
+    var selectedPolicy by rememberSaveable { mutableStateOf("delete_on_upload_succeed") }
+
+    val policies = remember {
+        listOf(
+            "delete_on_upload_succeed" to "Delete on Success",
+            "delete_always" to "Delete Always",
+            "delete_never" to "Keep Temp",
+            "upload_download_stream" to "Direct Stream"
+        )
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 0.dp,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Outlined.CloudDownload,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Text(
+                        text = "Remote URL / Magnet Download",
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                    Text(
+                        text = "Cloud-to-cloud server download — zero phone battery or data usage",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            HorizontalDivider(color = OpenListDesign.hairlineColor)
+
+            OutlinedTextField(
+                value = destinationPath,
+                onValueChange = { destinationPath = it },
+                label = { Text("Server Destination Path") },
+                leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = urlsText,
+                onValueChange = { urlsText = it },
+                label = { Text("HTTP / HTTPS / FTP / Magnet URLs (one per line)") },
+                placeholder = { Text("magnet:?xt=urn:btih:...\nhttps://example.com/archive.zip") },
+                minLines = 3,
+                maxLines = 6,
+                trailingIcon = {
+                    IconButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
+                            if (!clipText.isNullOrEmpty()) {
+                                urlsText = if (urlsText.isBlank()) clipText else "$urlsText\n$clipText"
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Outlined.ContentPaste, contentDescription = "Paste from clipboard")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Text(
+                text = "Download Engine",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+            ) {
+                val tools = availableTools.ifEmpty {
+                    listOf("aria2", "qBittorrent", "SimpleHttp", "Transmission", "PikPak")
+                }
+                tools.forEach { toolName ->
+                    FilterChip(
+                        selected = selectedTool == toolName,
+                        onClick = { selectedTool = toolName },
+                        label = { Text(toolName) }
+                    )
+                }
+            }
+
+            Text(
+                text = "Temp File Cleanup Policy",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+            ) {
+                policies.forEach { (value, label) ->
+                    FilterChip(
+                        selected = selectedPolicy == value,
+                        onClick = { selectedPolicy = value },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = onDismiss, enabled = !isSubmitting) {
+                    Text("Cancel")
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = {
+                        val lines = urlsText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                        onSubmit(destinationPath, lines, selectedTool, selectedPolicy)
+                    },
+                    enabled = urlsText.isNotBlank() && destinationPath.isNotBlank() && !isSubmitting
+                ) {
+                    if (isSubmitting) {
+                        CircularProgressIndicator(
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text("Start Cloud Download")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 fun SearchBottomSheet(
     state: SearchUiState,
     currentPath: String,
@@ -582,8 +764,21 @@ fun SearchBottomSheet(
     onResultClick: (FileItem) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(Unit) {
+        delay(90L)
+        runCatching {
+            focusRequester.requestFocus()
+            keyboardController?.show()
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         tonalElevation = 0.dp,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
@@ -617,8 +812,15 @@ fun SearchBottomSheet(
                 },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-                modifier = Modifier.fillMaxWidth()
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        keyboardController?.hide()
+                        onSearch()
+                    }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
             )
 
             Row(
@@ -645,7 +847,7 @@ fun SearchBottomSheet(
                 }
             }
 
-            HorizontalDivider()
+            HorizontalDivider(color = OpenListDesign.hairlineColor)
 
             when {
                 state.isSearching && state.results.isEmpty() -> {
@@ -688,7 +890,7 @@ fun SearchBottomSheet(
                     ) {
                         items(
                             items = state.results,
-                            key = { it.name }
+                            key = { it.path }
                         ) { item ->
                             Row(
                                 modifier = Modifier
@@ -718,7 +920,7 @@ fun SearchBottomSheet(
                         }
 
                         if (state.results.size < state.total) {
-                            item {
+                            item(key = "__search_load_more__") {
                                 TextButton(
                                     onClick = onLoadMore,
                                     enabled = !state.isSearching,

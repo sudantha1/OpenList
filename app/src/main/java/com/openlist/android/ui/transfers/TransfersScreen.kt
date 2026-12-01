@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.outlined.AddLink
 import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.CloudDownload
@@ -66,26 +67,46 @@ import com.openlist.android.domain.model.OfflineTask
 import com.openlist.android.domain.model.TransferStatus
 import com.openlist.android.domain.model.TransferTask
 import com.openlist.android.domain.model.TransferType
+import com.openlist.android.ui.explorer.AddOfflineDownloadBottomSheet
 import com.openlist.android.ui.theme.OpenListDesign
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TransfersScreen(
     viewModel: TransfersViewModel,
+    initialTab: Int = 0,
     onOpenDrawer: () -> Unit
 ) {
     val localState by viewModel.localTransfersState.collectAsStateWithLifecycle()
     val localTransfers = localState.tasks
     val offlineState by viewModel.offlineState.collectAsStateWithLifecycle()
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
+    LaunchedEffect(Unit) {
+        viewModel.messages.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
     LaunchedEffect(selectedTab) {
         if (selectedTab == 1) {
-            viewModel.loadOfflineTasks()
+            viewModel.loadOfflineTasks(silent = false)
+        }
+    }
+
+    // Live server-side polling every 3.5s while viewing active Offline Downloads
+    LaunchedEffect(selectedTab, offlineState.hasActiveTasks) {
+        if (selectedTab == 1 && offlineState.hasActiveTasks) {
+            while (isActive) {
+                delay(3_500L)
+                viewModel.loadOfflineTasks(silent = true)
+            }
         }
     }
 
@@ -108,7 +129,14 @@ fun TransfersScreen(
                             )
                         }
                     } else if (selectedTab == 1) {
-                        IconButton(onClick = viewModel::loadOfflineTasks) {
+                        IconButton(onClick = viewModel::openAddOfflineDialog) {
+                            Icon(
+                                Icons.Outlined.AddLink,
+                                contentDescription = "Add Remote URL or Magnet",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        IconButton(onClick = { viewModel.loadOfflineTasks(silent = false) }) {
                             Icon(Icons.Outlined.Refresh, contentDescription = "Refresh offline tasks")
                         }
                     }
@@ -138,7 +166,7 @@ fun TransfersScreen(
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text("Offline Downloads") }
+                    text = { Text("Offline Tasks") }
                 )
             }
 
@@ -150,11 +178,11 @@ fun TransfersScreen(
                     )
                 } else {
                     LazyColumn(
-                        contentPadding = PaddingValues(14.dp),
+                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 96.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(localTransfers, key = { it.name }) { task ->
+                        items(localTransfers, key = { it.path }) { task ->
                             TransferTaskCard(
                                 task = task,
                                 onPause = { viewModel.pauseTransfer(task.id) },
@@ -203,7 +231,7 @@ fun TransfersScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Spacer(modifier = Modifier.height(14.dp))
-                            Button(onClick = viewModel::loadOfflineTasks) {
+                            Button(onClick = { viewModel.loadOfflineTasks(silent = false) }) {
                                 Text("Retry")
                             }
                         }
@@ -211,16 +239,18 @@ fun TransfersScreen(
                     offlineState.tasks.isEmpty() -> {
                         EmptyTransferState(
                             title = "No Server Offline Tasks",
-                            subtitle = "Active Aria2 / qBittorrent / Cloud offline download tasks on your OpenList server will appear here."
+                            subtitle = "Submit HTTP, HTTPS, FTP, or Magnet URLs to download directly on your OpenList server.",
+                            actionLabel = "Add Remote URL / Magnet",
+                            onAction = viewModel::openAddOfflineDialog
                         )
                     }
                     else -> {
                         LazyColumn(
-                            contentPadding = PaddingValues(14.dp),
+                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 96.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(offlineState.tasks, key = { it.name }) { task ->
+                            items(offlineState.tasks, key = { it.path }) { task ->
                                 OfflineTaskCard(task = task)
                             }
                         }
@@ -228,6 +258,16 @@ fun TransfersScreen(
                 }
             }
         }
+    }
+
+    if (offlineState.showAddDialog) {
+        AddOfflineDownloadBottomSheet(
+            initialDestinationPath = "/",
+            availableTools = offlineState.availableTools,
+            isSubmitting = offlineState.isSubmittingAdd,
+            onSubmit = viewModel::submitOfflineDownload,
+            onDismiss = viewModel::dismissAddOfflineDialog
+        )
     }
 }
 
@@ -473,7 +513,9 @@ private fun OfflineTaskCard(task: OfflineTask) {
 @Composable
 private fun EmptyTransferState(
     title: String,
-    subtitle: String
+    subtitle: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
 ) {
     Column(
         modifier = Modifier
@@ -496,5 +538,13 @@ private fun EmptyTransferState(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        if (!actionLabel.isNullOrBlank() && onAction != null) {
+            Spacer(modifier = Modifier.height(16.dp))
+            Button(onClick = onAction, shape = RoundedCornerShape(12.dp)) {
+                Icon(Icons.Outlined.AddLink, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(actionLabel)
+            }
+        }
     }
 }

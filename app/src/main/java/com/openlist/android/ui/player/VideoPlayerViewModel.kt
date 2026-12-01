@@ -22,6 +22,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+enum class VideoRepeatMode(val label: String) {
+    OFF("Repeat Off"),
+    ALL("Repeat Folder"),
+    ONE("Repeat One")
+}
+
 @Immutable
 data class ExternalSubtitleSource(
     val label: String,
@@ -52,13 +58,16 @@ data class VideoPlayerUiState(
     val errorMessage: String? = null,
     val payload: PlayerMediaPayload? = null,
     val playlist: List<FileItem> = emptyList(),
-    val currentPlaylistIndex: Int = -1
+    val shuffledOrder: List<Int> = emptyList(),
+    val currentPlaylistIndex: Int = -1,
+    val shuffleEnabled: Boolean = false,
+    val repeatMode: VideoRepeatMode = VideoRepeatMode.OFF
 ) {
     val hasPrevious: Boolean
-        get() = currentPlaylistIndex > 0 && playlist.isNotEmpty()
+        get() = playlist.size > 1 && (shuffleEnabled || repeatMode == VideoRepeatMode.ALL || currentPlaylistIndex > 0)
 
     val hasNext: Boolean
-        get() = currentPlaylistIndex >= 0 && currentPlaylistIndex < playlist.lastIndex
+        get() = playlist.size > 1 && (shuffleEnabled || repeatMode == VideoRepeatMode.ALL || currentPlaylistIndex < playlist.lastIndex)
 }
 
 class VideoPlayerViewModel(
@@ -117,6 +126,7 @@ class VideoPlayerViewModel(
                     val (playlist, resolvedIndex, mimeType) = withContext(Dispatchers.Default) {
                         val siblings = FileUtils.sortItems(dirItems, appSettings.sortConfig)
                             .filter { !it.isDir && it.category == targetCategory }
+                            .distinctBy { it.path }
                             .ifEmpty { listOf(detail.item) }
                         val idx = siblings.indexOfFirst { it.path == detail.item.path }.coerceAtLeast(0)
                         val mime = FileUtils.mimeTypeFor(detail.item.name, detail.item.category)
@@ -126,11 +136,17 @@ class VideoPlayerViewModel(
                     val subtitles = discoverMatchingSubtitles(detail, dirItems)
                     val resumeInfo = playbackRepository.getResumeInfo(server.id, detail.item.path)
 
-                    _uiState.update {
-                        it.copy(
+                    _uiState.update { cur ->
+                        val nextShuffled = if (cur.shuffleEnabled && cur.shuffledOrder.size == playlist.size) {
+                            cur.shuffledOrder
+                        } else {
+                            buildShuffledIndices(playlist.size, resolvedIndex)
+                        }
+                        cur.copy(
                             isLoading = false,
                             errorMessage = null,
                             playlist = playlist,
+                            shuffledOrder = nextShuffled,
                             currentPlaylistIndex = resolvedIndex,
                             payload = PlayerMediaPayload(
                                 serverId = server.id,
@@ -161,20 +177,89 @@ class VideoPlayerViewModel(
         }
     }
 
-    fun playPrevious(currentPosMs: Long, currentDurationMs: Long) {
-        val state = _uiState.value
-        if (!state.hasPrevious) return
+    fun selectPlaylistItem(item: FileItem, currentPosMs: Long, currentDurationMs: Long) {
+        if (item.path == activeFilePath) return
         savePlaybackPosition(currentPosMs, currentDurationMs)
-        val prevItem = state.playlist[state.currentPlaylistIndex - 1]
-        loadMedia(prevItem.path)
+        loadMedia(item.path)
     }
 
-    fun playNext(currentPosMs: Long, currentDurationMs: Long) {
+    fun toggleShuffle(): Boolean {
+        var nextState = false
+        _uiState.update { cur ->
+            nextState = !cur.shuffleEnabled
+            cur.copy(
+                shuffleEnabled = nextState,
+                shuffledOrder = buildShuffledIndices(cur.playlist.size, cur.currentPlaylistIndex)
+            )
+        }
+        return nextState
+    }
+
+    fun cycleRepeatMode(): VideoRepeatMode {
+        var nextMode = VideoRepeatMode.OFF
+        _uiState.update { cur ->
+            nextMode = when (cur.repeatMode) {
+                VideoRepeatMode.OFF -> VideoRepeatMode.ALL
+                VideoRepeatMode.ALL -> VideoRepeatMode.ONE
+                VideoRepeatMode.ONE -> VideoRepeatMode.OFF
+            }
+            cur.copy(repeatMode = nextMode)
+        }
+        return nextMode
+    }
+
+    fun playPrevious(currentPosMs: Long, currentDurationMs: Long) {
         val state = _uiState.value
-        if (!state.hasNext) return
+        if (state.playlist.size <= 1) return
+        val targetIdx = resolveAdjacentIndex(state, step = -1) ?: return
         savePlaybackPosition(currentPosMs, currentDurationMs)
-        val nextItem = state.playlist[state.currentPlaylistIndex + 1]
-        loadMedia(nextItem.path)
+        loadMedia(state.playlist[targetIdx].path)
+    }
+
+    fun playNext(currentPosMs: Long, currentDurationMs: Long, autoTriggeredOnEnd: Boolean = false) {
+        val state = _uiState.value
+        if (state.playlist.isEmpty()) return
+        if (autoTriggeredOnEnd && state.playlist.size == 1 && state.repeatMode != VideoRepeatMode.ALL) {
+            return
+        }
+        val targetIdx = resolveAdjacentIndex(state, step = 1) ?: return
+        if (autoTriggeredOnEnd) {
+            clearPlaybackPosition()
+        } else {
+            savePlaybackPosition(currentPosMs, currentDurationMs)
+        }
+        loadMedia(state.playlist[targetIdx].path)
+    }
+
+    private fun resolveAdjacentIndex(state: VideoPlayerUiState, step: Int): Int? {
+        if (state.playlist.isEmpty()) return null
+        if (state.shuffleEnabled && state.shuffledOrder.isNotEmpty()) {
+            val posInShuffle = state.shuffledOrder.indexOf(state.currentPlaylistIndex).coerceAtLeast(0)
+            val nextShufflePos = posInShuffle + step
+            return when {
+                nextShufflePos in state.shuffledOrder.indices -> state.shuffledOrder[nextShufflePos]
+                state.repeatMode == VideoRepeatMode.ALL -> {
+                    val wrapped = (nextShufflePos + state.shuffledOrder.size) % state.shuffledOrder.size
+                    state.shuffledOrder[wrapped]
+                }
+                else -> null
+            }
+        }
+        val candidate = state.currentPlaylistIndex + step
+        return when {
+            candidate in state.playlist.indices -> candidate
+            state.repeatMode == VideoRepeatMode.ALL -> {
+                (candidate + state.playlist.size) % state.playlist.size
+            }
+            else -> null
+        }
+    }
+
+    private fun buildShuffledIndices(size: Int, currentIdx: Int): List<Int> {
+        if (size <= 0) return emptyList()
+        val safeCurrent = currentIdx.coerceIn(0, size - 1)
+        val others = (0 until size).filter { it != safeCurrent }.shuffled()
+        return listOf(safeCurrent) + others
     }
 
     private suspend fun discoverMatchingSubtitles(

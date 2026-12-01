@@ -424,7 +424,7 @@ fun BatchUploadBottomSheet(
             ) {
                 items(
                     items = state.tasks,
-                    key = { it.name },
+                    key = { it.path },
                     contentType = { "upload_task" }
                 ) { task ->
                     BatchUploadItemRow(

@@ -117,7 +117,6 @@ fun GalleryViewerScreen(
     var chromeVisible by remember { mutableStateOf(true) }
     var activeDismissDragFraction by remember { mutableFloatStateOf(0f) }
 
-    // Edge-to-edge system bar synchronization on pure #000000 canvas
     LaunchedEffect(chromeVisible) {
         val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
         val controller = WindowCompat.getInsetsController(window, view)
@@ -204,7 +203,7 @@ fun GalleryViewerScreen(
     ) {
         HorizontalPager(
             state = pagerState,
-            key = { pageIdx -> state.images[pageIdx].name },
+            key = { pageIdx -> state.images[pageIdx].path },
             beyondViewportPageCount = 1,
             modifier = Modifier.fillMaxSize()
         ) { pageIdx ->
@@ -223,7 +222,6 @@ fun GalleryViewerScreen(
             )
         }
 
-        // Floating Translucent Top Bar: Back, Filename, Counter ("3 / 24"), and Info ("i") Button
         AnimatedVisibility(
             visible = chromeVisible && activeDismissDragFraction < 0.08f,
             enter = fadeIn(tween(160)) + slideInVertically(
@@ -301,7 +299,6 @@ fun GalleryViewerScreen(
             }
         }
 
-        // Floating Translucent Bottom Action Pill: Save, Share, Copy Direct Link
         AnimatedVisibility(
             visible = chromeVisible && activeDismissDragFraction < 0.08f,
             enter = fadeIn(tween(160)) + slideInVertically(
@@ -370,7 +367,6 @@ fun GalleryViewerScreen(
         )
     }
 
-    // Image & EXIF Metadata BottomSheet
     state.infoSheet?.let { info ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
@@ -490,7 +486,8 @@ private fun ZoomableProgressiveImage(
         label = "galleryDismissY"
     )
 
-    val thumbKey = "thumb300_${item.path}_${item.modifiedEpochMs}"
+    val thumbKey = item.deterministicCacheKey()
+    val fullCacheKey = "full_$thumbKey"
 
     Box(
         modifier = Modifier
@@ -611,7 +608,7 @@ private fun ZoomableProgressiveImage(
                 translationY = offset.y + animatedDismissY
             }
 
-        // Layer 1: Instant cached 300x300 thumbnail preview
+        // Layer 1: Instant cached 256x256 persistent thumbnail preview
         if (item.thumb.isNotBlank()) {
             val thumbRequest = remember(context, item.thumb, thumbKey) {
                 ImageRequest.Builder(context)
@@ -629,12 +626,14 @@ private fun ZoomableProgressiveImage(
             )
         }
 
-        // Layer 2: Full-resolution image
+        // Layer 2: Full-resolution image persisted with deterministic key
         if (!fullResUrl.isNullOrBlank()) {
-            val fullResRequest = remember(context, fullResUrl, thumbKey) {
+            val fullResRequest = remember(context, fullResUrl, thumbKey, fullCacheKey) {
                 ImageRequest.Builder(context)
                     .data(fullResUrl)
                     .placeholderMemoryCacheKey(thumbKey)
+                    .memoryCacheKey(fullCacheKey)
+                    .diskCacheKey(fullCacheKey)
                     .size(Size.ORIGINAL)
                     .allowHardware(true)
                     .crossfade(160)

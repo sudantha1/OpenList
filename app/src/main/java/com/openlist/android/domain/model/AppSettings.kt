@@ -20,6 +20,15 @@ enum class VideoPlayerMode(val label: String) {
 
 @Immutable
 @Serializable
+data class PinnedFolder(
+    val serverId: String,
+    val name: String,
+    val path: String,
+    val pinnedAt: Long = 0L
+)
+
+@Immutable
+@Serializable
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val dynamicColor: Boolean = false,
@@ -27,8 +36,21 @@ data class AppSettings(
     val sortConfig: SortConfig = SortConfig(),
     val videoPlayerMode: VideoPlayerMode = VideoPlayerMode.BUILT_IN,
     val autoResumePlayback: Boolean = true,
-    val backgroundAudioEnabled: Boolean = false
+    val backgroundAudioEnabled: Boolean = false,
+    val pinnedFolders: List<PinnedFolder> = emptyList()
 )
+
+@Immutable
+data class ServerStorageUsage(
+    val usedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val mountCount: Int = 0,
+    val formattedSummary: String = "",
+    val usedFraction: Float = 0f
+) {
+    val isAvailable: Boolean
+        get() = totalBytes > 0L
+}
 
 @Immutable
 data class CacheStats(

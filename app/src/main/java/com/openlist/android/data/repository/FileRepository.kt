@@ -6,6 +6,7 @@ import com.openlist.android.data.local.db.DirectoryCacheDao
 import com.openlist.android.data.local.db.DirectoryMetaEntity
 import com.openlist.android.data.local.session.FolderPasswordStore
 import com.openlist.android.data.remote.OpenListApiService
+import com.openlist.android.data.remote.dto.AddOfflineDownloadRequest
 import com.openlist.android.data.remote.dto.FsDirsRequest
 import com.openlist.android.data.remote.dto.FsGetRequest
 import com.openlist.android.data.remote.dto.FsListRequest
@@ -24,15 +25,19 @@ import com.openlist.android.domain.model.OfflineTask
 import com.openlist.android.domain.model.OpenListException
 import com.openlist.android.domain.model.SearchScope
 import com.openlist.android.domain.model.ServerProfile
+import com.openlist.android.domain.model.ServerStorageUsage
 import com.openlist.android.util.FileUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 
 data class TextPreviewContent(
     val content: String,
@@ -130,7 +135,11 @@ class FileRepository(
 
             val mappedItems = withContext(Dispatchers.Default) {
                 data.content.orEmpty().map { dto ->
-                    dto.toDomain(parentPath = normPath, serverUrl = server.normalizedServerUrl)
+                    dto.toDomain(
+                        serverId = server.id,
+                        parentPath = normPath,
+                        serverUrl = server.normalizedServerUrl
+                    )
                 }
             }
 
@@ -210,6 +219,7 @@ class FileRepository(
                 )
                 val modifiedMs = FileUtils.parseIsoTimestampMs(data.modified)
                 val builtItem = FileUtils.buildFileItem(
+                    serverId = server.id,
                     name = itemName,
                     path = normPath,
                     parentPath = parentPath,
@@ -228,7 +238,11 @@ class FileRepository(
                 val resolvedRaw = FileUtils.resolveUrl(server.normalizedServerUrl, data.rawUrl)
                     .ifBlank { if (!data.isDir) direct else "" }
                 val related = data.related.orEmpty().map { rel ->
-                    rel.toDomain(parentPath = parentPath, serverUrl = server.normalizedServerUrl)
+                    rel.toDomain(
+                        serverId = server.id,
+                        parentPath = parentPath,
+                        serverUrl = server.normalizedServerUrl
+                    )
                 }
                 Quadruple(builtItem, direct, resolvedRaw, related)
             }
@@ -265,6 +279,7 @@ class FileRepository(
                         val fullPath = FileUtils.joinPath(normPath, dirDto.name)
                         val modMs = FileUtils.parseIsoTimestampMs(dirDto.modified)
                         FileUtils.buildFileItem(
+                            serverId = server.id,
                             name = dirDto.name,
                             path = fullPath,
                             parentPath = normPath,
@@ -275,12 +290,12 @@ class FileRepository(
                             category = com.openlist.android.domain.model.FileCategory.FOLDER,
                             rawType = 1
                         )
-                    }.distinctBy { it.name }.sortedBy { it.name.lowercase() }
+                    }.distinctBy { it.path }.sortedBy { it.name.lowercase() }
                 }
             } else {
                 val fallback = listDirectory(normPath, page = 1, perPage = 200).getOrThrow()
                 withContext(Dispatchers.Default) {
-                    fallback.items.filter { it.isDir }.distinctBy { it.name }.sortedBy { it.name.lowercase() }
+                    fallback.items.filter { it.isDir }.distinctBy { it.path }.sortedBy { it.name.lowercase() }
                 }
             }
         }
@@ -323,6 +338,7 @@ class FileRepository(
                     val nodeParent = FileUtils.normalizePath(node.parent)
                     val fullPath = FileUtils.joinPath(nodeParent, node.name)
                     FileUtils.buildFileItem(
+                        serverId = server.id,
                         name = node.name,
                         path = fullPath,
                         parentPath = nodeParent,
@@ -460,33 +476,69 @@ class FileRepository(
                         }
                     }
                 }
-                val text = out.toByteArray().toString(StandardCharsets.UTF_8)
-                val fullSize = detail.item.size.takeIf { it > 0L } ?: readTotal.toLong()
+                val totalSize = detail.item.size.takeIf { it > 0L } ?: readTotal.toLong()
                 TextPreviewContent(
-                    content = text,
-                    isTruncated = truncated || fullSize > maxBytes,
-                    totalBytes = fullSize
+                    content = out.toString(StandardCharsets.UTF_8.name()),
+                    isTruncated = truncated || (detail.item.size > maxBytes),
+                    totalBytes = totalSize
                 )
             }
         }
     }
 
+    /**
+     * Uploads modified UTF-8 text/code bytes directly back to OpenList via PUT /api/fs/put.
+     */
+    suspend fun saveTextFile(
+        filePath: String,
+        content: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            requireActiveServer()
+            val normPath = FileUtils.normalizePath(filePath)
+            val encodedPath = FileUtils.encodeUrlPath(normPath)
+            val utf8Bytes = content.toByteArray(StandardCharsets.UTF_8)
+            val requestBody = utf8Bytes.toRequestBody("text/plain; charset=utf-8".toMediaType())
+
+            val resp = try {
+                apiService.uploadStream(
+                    encodedFilePath = encodedPath,
+                    asTask = "false",
+                    overwrite = "true",
+                    lastModifiedMs = System.currentTimeMillis().toString(),
+                    fileSize = utf8Bytes.size.toString(),
+                    body = requestBody
+                )
+            } catch (e: Exception) {
+                throw OpenListException.NetworkFailure(
+                    e.message ?: "Network error while saving file",
+                    e
+                )
+            }
+            checkApiCode(resp.code, resp.message, normPath)
+        }
+    }
+
     suspend fun downloadToTempCache(
         filePath: String,
-        cacheSubDir: String = "previews",
+        cacheSubDir: String,
         onProgress: (Float) -> Unit = {}
     ): Result<Pair<File, FileDetail>> = withContext(Dispatchers.IO) {
         runCatching {
+            val server = requireActiveServer()
             val detail = getFileDetail(filePath).getOrThrow()
             if (detail.rawUrl.isBlank()) {
-                throw OpenListException.ApiFailure(404, "No download URL available")
+                throw OpenListException.ApiFailure(404, "No downloadable URL for file")
             }
 
-            val targetDir = File(context.cacheDir, cacheSubDir).apply { mkdirs() }
-            val safeName = "${detail.item.path.hashCode().toUInt()}_${detail.item.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")}"
+            val targetDir = File(context.cacheDir, "previews/$cacheSubDir").apply { mkdirs() }
+            val keyHash = "${server.id}_${detail.item.path}_${detail.item.modifiedEpochMs}".hashCode()
+            val safeName = "${keyHash}_${detail.item.name.replace(Regex("[^A-Za-z0-9._-]"), "_")}"
             val targetFile = File(targetDir, safeName)
 
-            if (targetFile.exists() && detail.item.size > 0L && targetFile.length() == detail.item.size) {
+            if (targetFile.exists() && targetFile.length() > 0L &&
+                (detail.item.size <= 0L || targetFile.length() == detail.item.size)
+            ) {
                 onProgress(1f)
                 return@runCatching targetFile to detail
             }
@@ -521,6 +573,51 @@ class FileRepository(
                 onProgress(1f)
                 targetFile to detail
             }
+        }
+    }
+
+    suspend fun getAvailableOfflineTools(path: String = "/"): List<String> = withContext(Dispatchers.IO) {
+        val normPath = FileUtils.normalizePath(path)
+        val serverTools = runCatching {
+            val resp = apiService.getOfflineDownloadTools(normPath)
+            if (resp.code == 200) resp.data.orEmpty().filter { it.isNotBlank() } else emptyList()
+        }.getOrDefault(emptyList())
+
+        serverTools.ifEmpty {
+            listOf("aria2", "qBittorrent", "SimpleHttp", "Transmission", "PikPak", "115 Cloud")
+        }
+    }
+
+    suspend fun addOfflineDownload(
+        destinationPath: String,
+        urls: List<String>,
+        tool: String,
+        deletePolicy: String
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            requireActiveServer()
+            val cleanedUrls = urls.map { it.trim() }.filter { it.isNotEmpty() }
+            if (cleanedUrls.isEmpty()) {
+                throw IllegalArgumentException("Enter at least one HTTP, HTTPS, FTP, or Magnet URL")
+            }
+            val normPath = FileUtils.normalizePath(destinationPath)
+            val resp = try {
+                apiService.addOfflineDownload(
+                    AddOfflineDownloadRequest(
+                        urls = cleanedUrls,
+                        path = normPath,
+                        tool = tool.trim().ifEmpty { "aria2" },
+                        deletePolicy = deletePolicy.ifBlank { "delete_on_upload_succeed" }
+                    )
+                )
+            } catch (e: Exception) {
+                throw OpenListException.NetworkFailure(
+                    e.message ?: "Network error submitting offline download",
+                    e
+                )
+            }
+            checkApiCode(resp.code, resp.message, normPath)
+            resp.data?.tasks?.size ?: cleanedUrls.size
         }
     }
 
@@ -567,6 +664,43 @@ class FileRepository(
         }
     }
 
+    /**
+     * Queries /api/me and /api/admin/storage/list to compute aggregate server storage usage.
+     * Gracefully returns null if the user is non-admin or if storage drivers do not expose quota metrics.
+     */
+    suspend fun getServerStorageUsage(): ServerStorageUsage? = withContext(Dispatchers.IO) {
+        runCatching {
+            sessionHolder.activeProfile ?: return@withContext null
+            val meResp = runCatching { apiService.getMe() }.getOrNull()
+            // In OpenList v4, role == 2 is Admin; if non-admin, /api/admin/storage/list will be forbidden
+            if (meResp != null && meResp.code == 200 && meResp.data != null && meResp.data.role != 2) {
+                return@withContext null
+            }
+
+            val storageResp = apiService.getAdminStorages(page = 1, perPage = 100)
+            if (storageResp.code != 200) return@withContext null
+
+            val activeStorages = storageResp.data?.content.orEmpty()
+                .filter { !it.disabled && (it.mountDetails?.totalSpace ?: 0L) > 0L }
+
+            if (activeStorages.isEmpty()) return@withContext null
+
+            val totalBytes = activeStorages.sumOf { it.mountDetails?.totalSpace ?: 0L }
+            val usedBytes = activeStorages.sumOf { (it.mountDetails?.usedSpace ?: 0L).coerceAtLeast(0L) }
+                .coerceAtMost(totalBytes)
+            if (totalBytes <= 0L) return@withContext null
+
+            val fraction = (usedBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+            ServerStorageUsage(
+                usedBytes = usedBytes,
+                totalBytes = totalBytes,
+                mountCount = activeStorages.size,
+                formattedSummary = "${FileUtils.formatBytes(usedBytes)} / ${FileUtils.formatBytes(totalBytes)}",
+                usedFraction = fraction
+            )
+        }.getOrNull()
+    }
+
     private fun checkApiCode(code: Int, message: String, path: String) {
         when (code) {
             200 -> return
@@ -589,9 +723,14 @@ class FileRepository(
         }
     }
 
-    private fun FsObjDto.toDomain(parentPath: String, serverUrl: String): FileItem {
+    private fun FsObjDto.toDomain(
+        serverId: String,
+        parentPath: String,
+        serverUrl: String
+    ): FileItem {
         val fullPath = FileUtils.joinPath(parentPath, name)
         return FileUtils.buildFileItem(
+            serverId = serverId,
             name = name,
             path = fullPath,
             parentPath = parentPath,
@@ -636,6 +775,7 @@ class FileRepository(
 
     private fun CachedFileEntity.toDomain(serverUrl: String): FileItem =
         FileUtils.buildFileItem(
+            serverId = serverId,
             name = name,
             path = path,
             parentPath = parentPath,
@@ -671,12 +811,13 @@ class FileRepository(
             error = error,
             isDone = isDone,
             formattedTotalBytes = if (totalBytes > 0L) FileUtils.formatBytes(totalBytes) else "",
-            formattedStatusText = status.ifBlank { String.format(java.util.Locale.US, "%.1f%%", clampedProgress) }
+            formattedStatusText = status.ifBlank { String.format(Locale.US, "%.1f%%", clampedProgress) }
         )
     }
 
     companion object {
         const val DEFAULT_PER_PAGE = 50
-        private const val MAX_TEXT_PREVIEW_BYTES = 512 * 1024
+        const val MAX_TEXT_PREVIEW_BYTES = 512 * 1024
+        const val MAX_TEXT_EDIT_BYTES = 4 * 1024 * 1024
     }
 }
