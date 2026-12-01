@@ -688,10 +688,10 @@ fun OpenListNavGraph(
             BatchUploadBottomSheet(
                 state = batchUploadState,
                 onMinimize = container.transferManager::minimizeUploadPopup,
-                onDismiss = container.transferManager::dismissUploadPopup,
+                onDismissFinished = container.transferManager::dismissUploadPopup,
                 onCancelTask = container.transferManager::cancelTask,
                 onRetryTask = container.transferManager::resumeOrRetryTask,
-                onCancelAll = container.transferManager::cancelAllUploads
+                onCancelBatch = container.transferManager::cancelAllUploads
             )
 
             // Global Now Playing Audio Bottom Sheet

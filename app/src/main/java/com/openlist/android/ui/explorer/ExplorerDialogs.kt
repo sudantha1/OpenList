@@ -122,7 +122,7 @@ fun FolderPasswordDialog(
                     Text(
                         text = errorMessage,
                         color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.colorScheme.bodySmall
+                        style = MaterialTheme.typography.bodySmall
                     )
                 }
             }
