@@ -1,6 +1,7 @@
 package com.openlist.android.ui.auth
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -30,9 +31,7 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.openlist.android.R
 import com.openlist.android.domain.model.ServerProfile
+import com.openlist.android.ui.theme.OpenListDesign
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -125,11 +125,10 @@ fun AuthScreen(
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            ElevatedCard(
+            Surface(
                 shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.elevatedCardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                ),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, OpenListDesign.hairlineColor),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(

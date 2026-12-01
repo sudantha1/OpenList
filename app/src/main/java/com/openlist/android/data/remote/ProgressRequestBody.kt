@@ -30,7 +30,7 @@ class ProgressRequestBody(
             var totalWritten = 0L
             var windowBytes = 0L
             var lastEmitTimeMs = System.currentTimeMillis()
-            var currentSpeed = 0L
+            var smoothedSpeed = 0L
 
             while (true) {
                 if (isCanceled()) {
@@ -45,19 +45,24 @@ class ProgressRequestBody(
                 val now = System.currentTimeMillis()
                 val elapsedMs = now - lastEmitTimeMs
                 if (elapsedMs >= PROGRESS_EMIT_INTERVAL_MS) {
-                    currentSpeed = (windowBytes * 1000L) / elapsedMs.coerceAtLeast(1L)
-                    onProgress(totalWritten, contentLengthBytes, currentSpeed)
+                    val instantSpeed = (windowBytes * 1000L) / elapsedMs.coerceAtLeast(1L)
+                    smoothedSpeed = if (smoothedSpeed <= 0L) {
+                        instantSpeed
+                    } else {
+                        (smoothedSpeed * 3L + instantSpeed * 7L) / 10L
+                    }
+                    onProgress(totalWritten, contentLengthBytes, smoothedSpeed)
                     lastEmitTimeMs = now
                     windowBytes = 0L
                 }
             }
             sink.flush()
-            onProgress(totalWritten, contentLengthBytes.coerceAtLeast(totalWritten), currentSpeed)
+            onProgress(totalWritten, contentLengthBytes.coerceAtLeast(totalWritten), smoothedSpeed)
         }
     }
 
     companion object {
         private const val BUFFER_SIZE = 64 * 1024
-        private const val PROGRESS_EMIT_INTERVAL_MS = 250L
+        private const val PROGRESS_EMIT_INTERVAL_MS = 500L
     }
 }

@@ -2,6 +2,7 @@ package com.openlist.android.ui.transfers
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,7 +32,6 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,6 +66,7 @@ import com.openlist.android.domain.model.OfflineTask
 import com.openlist.android.domain.model.TransferStatus
 import com.openlist.android.domain.model.TransferTask
 import com.openlist.android.domain.model.TransferType
+import com.openlist.android.ui.theme.OpenListDesign
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -219,7 +220,7 @@ fun TransfersScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(offlineState.tasks, key = { it.id.ifBlank { it.name } }) { task ->
+                            items(offlineState.tasks, key = { it.name }) { task ->
                                 OfflineTaskCard(task = task)
                             }
                         }
@@ -239,8 +240,10 @@ private fun TransferTaskCard(
     onRemove: () -> Unit,
     onOpenSaved: () -> Unit
 ) {
-    ElevatedCard(
-        shape = RoundedCornerShape(14.dp),
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, OpenListDesign.hairlineColor),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -372,8 +375,10 @@ private fun StatusBadge(status: TransferStatus) {
 
 @Composable
 private fun OfflineTaskCard(task: OfflineTask) {
-    ElevatedCard(
-        shape = RoundedCornerShape(14.dp),
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, OpenListDesign.hairlineColor),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(

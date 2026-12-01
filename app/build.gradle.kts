@@ -102,7 +102,6 @@ dependencies {
 
     implementation(libs.coil.compose)
     implementation(libs.coil.gif)
-    implementation(libs.coil.video)
 
     implementation(libs.androidx.media3.exoplayer.core)
     implementation(libs.androidx.media3.exoplayer.hls)

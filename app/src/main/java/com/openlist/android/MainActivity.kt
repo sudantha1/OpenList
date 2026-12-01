@@ -30,10 +30,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        consumeIncomingIntent(intent)
-
         val app = application as OpenListApp
+        enableEdgeToEdge()
+        consumeIncomingIntent(intent, app)
 
         setContent {
             val settings by app.container.settingsRepository.settingsFlow.collectAsStateWithLifecycle()
@@ -72,11 +71,16 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        consumeIncomingIntent(intent)
+        consumeIncomingIntent(intent, application as OpenListApp)
     }
 
-    private fun consumeIncomingIntent(incoming: Intent?) {
+    private fun consumeIncomingIntent(incoming: Intent?, app: OpenListApp) {
         if (incoming == null) return
+
+        if (incoming.getBooleanExtra(TransferForegroundService.EXTRA_OPEN_UPLOAD_SHEET, false)) {
+            app.container.transferManager.expandUploadPopup()
+            incoming.removeExtra(TransferForegroundService.EXTRA_OPEN_UPLOAD_SHEET)
+        }
 
         if (incoming.getBooleanExtra(TransferForegroundService.EXTRA_OPEN_TRANSFERS, false)) {
             openTransfersTrigger++
@@ -85,23 +89,29 @@ class MainActivity : ComponentActivity() {
 
         when (incoming.action) {
             Intent.ACTION_SEND -> {
-                val singleUri = IntentCompat.getParcelableExtra(
-                    incoming,
-                    Intent.EXTRA_STREAM,
-                    Uri::class.java
-                )
-                if (singleUri != null) {
-                    pendingSharedUris = listOf(singleUri)
+                val uris = LinkedHashSet<Uri>()
+                IntentCompat.getParcelableExtra(incoming, Intent.EXTRA_STREAM, Uri::class.java)
+                    ?.let { uris.add(it) }
+                incoming.clipData?.let { clip ->
+                    for (i in 0 until clip.itemCount) {
+                        clip.getItemAt(i)?.uri?.let { uris.add(it) }
+                    }
+                }
+                if (uris.isNotEmpty()) {
+                    pendingSharedUris = uris.toList()
                 }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
-                val multipleUris = IntentCompat.getParcelableArrayListExtra(
-                    incoming,
-                    Intent.EXTRA_STREAM,
-                    Uri::class.java
-                )
-                if (!multipleUris.isNullOrEmpty()) {
-                    pendingSharedUris = multipleUris
+                val uris = LinkedHashSet<Uri>()
+                IntentCompat.getParcelableArrayListExtra(incoming, Intent.EXTRA_STREAM, Uri::class.java)
+                    ?.let { uris.addAll(it) }
+                incoming.clipData?.let { clip ->
+                    for (i in 0 until clip.itemCount) {
+                        clip.getItemAt(i)?.uri?.let { uris.add(it) }
+                    }
+                }
+                if (uris.isNotEmpty()) {
+                    pendingSharedUris = uris.toList()
                 }
             }
         }

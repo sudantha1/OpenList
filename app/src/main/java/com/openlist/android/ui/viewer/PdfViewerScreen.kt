@@ -275,7 +275,6 @@ private fun PdfPageItem(
 
     Surface(
         shape = RoundedCornerShape(6.dp),
-        shadowElevation = 2.dp,
         color = Color.White,
         modifier = Modifier
             .fillMaxWidth()

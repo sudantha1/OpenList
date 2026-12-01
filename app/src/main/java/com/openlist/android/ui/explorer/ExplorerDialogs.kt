@@ -582,7 +582,12 @@ fun SearchBottomSheet(
     onResultClick: (FileItem) -> Unit,
     onDismiss: () -> Unit
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 0.dp,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -683,7 +688,7 @@ fun SearchBottomSheet(
                     ) {
                         items(
                             items = state.results,
-                            key = { if (state.globalSearch) it.path else it.name }
+                            key = { it.name }
                         ) { item ->
                             Row(
                                 modifier = Modifier

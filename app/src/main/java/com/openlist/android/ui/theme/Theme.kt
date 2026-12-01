@@ -2,6 +2,7 @@ package com.openlist.android.ui.theme
 
 import android.app.Activity
 import android.os.Build
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -10,22 +11,40 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import com.openlist.android.domain.model.ThemeMode
 
+val LocalIsDarkTheme = staticCompositionLocalOf { true }
+
+object OpenListDesign {
+    val hairlineColor: Color
+        @Composable
+        @ReadOnlyComposable
+        get() = if (LocalIsDarkTheme.current) DarkHairlineBorder else LightHairlineBorder
+
+    val hairlineBorder: BorderStroke
+        @Composable
+        @ReadOnlyComposable
+        get() = BorderStroke(1.dp, hairlineColor)
+}
+
 private val OpenListLightScheme = lightColorScheme(
-    primary = SkyCyan700,
+    primary = ElectricCyanDeep,
     onPrimary = Color.White,
     primaryContainer = Color(0xFFE0F2FE),
-    onPrimaryContainer = SkyCyan900,
-    secondary = OceanIndigo600,
+    onPrimaryContainer = Color(0xFF082F49),
+    secondary = ElectricIndigo,
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFDBEAFE),
-    onSecondaryContainer = OceanIndigo700,
+    secondaryContainer = Color(0xFFE0E7FF),
+    onSecondaryContainer = Color(0xFF1E1B4B),
     tertiary = Color(0xFF0D9488),
     background = LightBackground,
     onBackground = LightOnSurface,
@@ -33,45 +52,54 @@ private val OpenListLightScheme = lightColorScheme(
     onSurface = LightOnSurface,
     surfaceVariant = LightSurfaceVariant,
     onSurfaceVariant = LightOnSurfaceVariant,
-    outline = Color(0xFFCBD5E1)
+    surfaceContainerLowest = LightSurface,
+    surfaceContainerLow = LightSurfaceLow,
+    surfaceContainer = LightSurface,
+    surfaceContainerHigh = LightSurfaceVariant,
+    outline = Color(0xFFCBD5E1),
+    outlineVariant = LightHairlineBorder
 )
 
 private val OpenListDarkScheme = darkColorScheme(
-    primary = SkyCyan400,
-    onPrimary = OceanDark950,
-    primaryContainer = OceanIndigo700,
-    onPrimaryContainer = SkyCyan300,
-    secondary = SkyCyan300,
-    onSecondary = OceanDark900,
-    secondaryContainer = OceanSlate800,
-    onSecondaryContainer = Color(0xFFE2E8F0),
+    primary = ElectricCyan,
+    onPrimary = ObsidianBackground,
+    primaryContainer = ElectricCyanContainer,
+    onPrimaryContainer = ElectricCyanSoft,
+    secondary = ElectricIndigo,
+    onSecondary = Color.White,
+    secondaryContainer = ElectricIndigoContainer,
+    onSecondaryContainer = ElectricIndigoSoft,
     tertiary = Color(0xFF2DD4BF),
-    background = OceanDark950,
+    background = ObsidianBackground,
     onBackground = Color(0xFFF1F5F9),
-    surface = OceanDark900,
+    surface = ObsidianBackground,
     onSurface = Color(0xFFF1F5F9),
-    surfaceVariant = OceanSlate800,
+    surfaceVariant = ObsidianCard,
     onSurfaceVariant = Color(0xFF94A3B8),
-    surfaceContainerLow = Color(0xFF111827),
-    surfaceContainer = OceanSlate800,
-    surfaceContainerHigh = OceanSlate700,
-    outline = Color(0xFF475569)
+    surfaceContainerLowest = ObsidianBackground,
+    surfaceContainerLow = ObsidianCard,
+    surfaceContainer = ObsidianCard,
+    surfaceContainerHigh = ObsidianSurfaceHigh,
+    surfaceContainerHighest = ObsidianSurfaceHighest,
+    outline = Color(0xFF334155),
+    outlineVariant = DarkHairlineBorder
 )
 
 private fun ColorScheme.toAmoled(): ColorScheme = copy(
     background = PureBlack,
     surface = PureBlack,
     surfaceContainerLowest = PureBlack,
-    surfaceContainerLow = AmoledSurfaceLow,
+    surfaceContainerLow = AmoledSurfaceContainer,
     surfaceContainer = AmoledSurfaceContainer,
     surfaceContainerHigh = AmoledSurfaceHigh,
-    surfaceVariant = AmoledSurfaceContainer
+    surfaceVariant = AmoledSurfaceContainer,
+    outlineVariant = DarkHairlineBorder
 )
 
 @Composable
 fun OpenListTheme(
-    themeMode: ThemeMode = ThemeMode.SYSTEM,
-    dynamicColor: Boolean = true,
+    themeMode: ThemeMode = ThemeMode.DARK,
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -85,8 +113,17 @@ fun OpenListTheme(
     val supportsDynamic = dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
     val baseScheme = when {
-        supportsDynamic && useDark -> dynamicDarkColorScheme(context)
-        supportsDynamic && !useDark -> dynamicLightColorScheme(context)
+        supportsDynamic && useDark -> dynamicDarkColorScheme(context).copy(
+            background = ObsidianBackground,
+            surface = ObsidianBackground,
+            surfaceContainerLow = ObsidianCard,
+            surfaceContainer = ObsidianCard,
+            surfaceContainerHigh = ObsidianSurfaceHigh,
+            outlineVariant = DarkHairlineBorder
+        )
+        supportsDynamic && !useDark -> dynamicLightColorScheme(context).copy(
+            outlineVariant = LightHairlineBorder
+        )
         useDark -> OpenListDarkScheme
         else -> OpenListLightScheme
     }
@@ -107,9 +144,11 @@ fun OpenListTheme(
         }
     }
 
-    MaterialTheme(
-        colorScheme = finalScheme,
-        typography = OpenListTypography,
-        content = content
-    )
+    CompositionLocalProvider(LocalIsDarkTheme provides useDark) {
+        MaterialTheme(
+            colorScheme = finalScheme,
+            typography = OpenListTypography,
+            content = content
+        )
+    }
 }

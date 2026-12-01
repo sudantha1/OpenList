@@ -3,6 +3,7 @@ package com.openlist.android.ui.player
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
@@ -57,6 +58,7 @@ class VideoPlayerActivity : ComponentActivity() {
     private var backgroundAudioActive by mutableStateOf(false)
     private var resumePositionOnRecreateMs by mutableLongStateOf(C.TIME_UNSET)
     private var playWhenReadyOnRecreate by mutableStateOf(true)
+    private var isLandscapeLocked by mutableStateOf(false)
 
     private val viewModel: VideoPlayerViewModel by viewModels {
         val app = application as OpenListApp
@@ -74,6 +76,7 @@ class VideoPlayerActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         configureImmersiveSystemBars()
+        isLandscapeLocked = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
         val app = application as OpenListApp
         backgroundAudioActive = app.container.settingsRepository.settingsFlow.value.backgroundAudioEnabled
@@ -90,7 +93,7 @@ class VideoPlayerActivity : ComponentActivity() {
             ) {
                 val payload = state.payload
                 when {
-                    state.isLoading || activePlayer == null && payload != null -> {
+                    state.isLoading && payload == null -> {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -124,9 +127,30 @@ class VideoPlayerActivity : ComponentActivity() {
                         VideoPlayerScreen(
                             exoPlayer = activePlayer,
                             payload = payload,
+                            isSwitchingTrack = state.isLoading,
+                            hasPrevious = state.hasPrevious,
+                            hasNext = state.hasNext,
+                            onPlayPrevious = {
+                                resumePositionOnRecreateMs = C.TIME_UNSET
+                                playWhenReadyOnRecreate = true
+                                viewModel.playPrevious(
+                                    activePlayer.currentPosition.coerceAtLeast(0L),
+                                    activePlayer.duration.coerceAtLeast(0L)
+                                )
+                            },
+                            onPlayNext = {
+                                resumePositionOnRecreateMs = C.TIME_UNSET
+                                playWhenReadyOnRecreate = true
+                                viewModel.playNext(
+                                    activePlayer.currentPosition.coerceAtLeast(0L),
+                                    activePlayer.duration.coerceAtLeast(0L)
+                                )
+                            },
                             initialOverridePositionMs = resumePositionOnRecreateMs,
                             initialPlayWhenReady = playWhenReadyOnRecreate,
                             isInPipMode = isInPipState,
+                            isLandscape = isLandscapeLocked,
+                            onToggleOrientation = ::toggleOrientation,
                             backgroundAudioEnabled = backgroundAudioActive || payload.isAudioOnly,
                             onToggleBackgroundAudio = { enabled ->
                                 backgroundAudioActive = enabled
@@ -138,6 +162,7 @@ class VideoPlayerActivity : ComponentActivity() {
                                 viewModel.clearPlaybackPosition()
                             },
                             onReleasePlayerIfInactive = ::releasePlayerIfNotBackgroundPlaying,
+                            onReapplyImmersiveBars = ::configureImmersiveSystemBars,
                             onBack = { finish() }
                         )
                     }
@@ -148,7 +173,25 @@ class VideoPlayerActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        configureImmersiveSystemBars()
         ensurePlayerInitialized()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        isLandscapeLocked = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+        configureImmersiveSystemBars()
+    }
+
+    private fun toggleOrientation() {
+        val nextLandscape = !isLandscapeLocked
+        isLandscapeLocked = nextLandscape
+        requestedOrientation = if (nextLandscape) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        }
+        configureImmersiveSystemBars()
     }
 
     private fun ensurePlayerInitialized() {

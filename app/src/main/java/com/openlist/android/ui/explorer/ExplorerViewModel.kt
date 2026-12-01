@@ -137,6 +137,8 @@ class ExplorerViewModel(
     val activeServer: StateFlow<ServerProfile?> = authRepository.activeProfileFlow
     val allServers: StateFlow<List<ServerProfile>> = authRepository.profilesFlow
     val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
+    val batchUploadState = transferManager.batchUploadStateFlow
+    val activeTransferCount = transferManager.activeTransferCountFlow
 
     val playbackProgressMap: StateFlow<Map<String, PlaybackResumeInfo>> = activeServer
         .flatMapLatest { profile ->
@@ -148,6 +150,14 @@ class ExplorerViewModel(
     private var directoryLoadJob: Job? = null
 
     init {
+        viewModelScope.launch {
+            transferManager.uploadCompletedDirs.collect { uploadedDir ->
+                if (uploadedDir == _uiState.value.currentPath) {
+                    refreshCurrentDirectory()
+                }
+            }
+        }
+
         viewModelScope.launch {
             activeServer
                 .distinctUntilChangedBy { "${it?.id}_${it?.serverUrl}_${it?.token}" }
@@ -720,11 +730,18 @@ class ExplorerViewModel(
                 remoteDirectory = targetPath,
                 folderPassword = pwd
             )
-            if (count > 0) {
-                _events.tryEmit(ExplorerEvent.ShowMessage("Uploading $count file(s) in background"))
+            if (count == 0) {
+                _events.tryEmit(ExplorerEvent.ShowMessage("Unable to queue files for upload"))
             }
         }
     }
+
+    fun expandUploadPopup() = transferManager.expandUploadPopup()
+    fun minimizeUploadPopup() = transferManager.minimizeUploadPopup()
+    fun dismissUploadPopup() = transferManager.dismissUploadPopup()
+    fun cancelUploadTask(taskId: String) = transferManager.cancelTask(taskId)
+    fun retryUploadTask(taskId: String) = transferManager.resumeOrRetryTask(taskId)
+    fun cancelAllUploads() = transferManager.cancelAllUploads()
 
     fun downloadItems(items: List<FileItem>) {
         val pwd = fileRepository.getSessionPassword(_uiState.value.currentPath)
@@ -814,7 +831,7 @@ class ExplorerViewModel(
                     val merged = withContext(Dispatchers.Default) {
                         val existing = _searchState.value.results
                         val combined = if (page == 1) items else (existing + items).distinctBy { it.path }
-                        if (_searchState.value.globalSearch) combined else combined.distinctBy { it.name }
+                        combined.distinctBy { it.name }
                     }
                     _searchState.update { cur ->
                         cur.copy(

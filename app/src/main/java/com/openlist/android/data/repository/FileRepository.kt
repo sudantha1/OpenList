@@ -76,7 +76,7 @@ class FileRepository(
         val meta = directoryCacheDao.getDirectoryMeta(server.id, normPath) ?: return@withContext null
         val cachedEntities = directoryCacheDao.getCachedFiles(server.id, normPath)
         val items = withContext(Dispatchers.Default) {
-            cachedEntities.map { it.toDomain() }
+            cachedEntities.map { it.toDomain(server.normalizedServerUrl) }
         }
         DirectoryListing(
             path = normPath,
@@ -199,8 +199,15 @@ class FileRepository(
 
             val parentPath = FileUtils.parentPathOf(normPath)
             val itemName = data.name.ifBlank { normPath.substringAfterLast('/') }
-            val resolvedThumb = FileUtils.resolveUrl(server.normalizedServerUrl, data.thumb)
             val (item, directUrl, resolvedRawUrl, relatedItems) = withContext(Dispatchers.Default) {
+                val resolvedThumb = FileUtils.resolveItemThumbnailUrl(
+                    serverUrl = server.normalizedServerUrl,
+                    fullPath = normPath,
+                    fileName = itemName,
+                    isDir = data.isDir,
+                    rawThumb = data.thumb,
+                    sign = data.sign
+                )
                 val modifiedMs = FileUtils.parseIsoTimestampMs(data.modified)
                 val builtItem = FileUtils.buildFileItem(
                     name = itemName,
@@ -323,6 +330,13 @@ class FileRepository(
                         isDir = node.isDir,
                         modifiedEpochMs = 0L,
                         modifiedRaw = "",
+                        thumb = FileUtils.resolveItemThumbnailUrl(
+                            serverUrl = server.normalizedServerUrl,
+                            fullPath = fullPath,
+                            fileName = node.name,
+                            isDir = node.isDir,
+                            rawThumb = ""
+                        ),
                         rawType = node.type,
                         category = FileUtils.classifyFile(node.name, node.isDir, node.type)
                     )
@@ -587,7 +601,14 @@ class FileRepository(
             modifiedRaw = modified,
             createdRaw = created,
             sign = sign,
-            thumb = FileUtils.resolveUrl(serverUrl, thumb),
+            thumb = FileUtils.resolveItemThumbnailUrl(
+                serverUrl = serverUrl,
+                fullPath = fullPath,
+                fileName = name,
+                isDir = isDir,
+                rawThumb = thumb,
+                sign = sign
+            ),
             rawType = type,
             category = FileUtils.classifyFile(name, isDir, type),
             hashInfo = hashinfo
@@ -613,7 +634,7 @@ class FileRepository(
             cachedAt = cachedAt
         )
 
-    private fun CachedFileEntity.toDomain(): FileItem =
+    private fun CachedFileEntity.toDomain(serverUrl: String): FileItem =
         FileUtils.buildFileItem(
             name = name,
             path = path,
@@ -624,7 +645,14 @@ class FileRepository(
             modifiedRaw = modifiedRaw,
             createdRaw = createdRaw,
             sign = sign,
-            thumb = thumb,
+            thumb = FileUtils.resolveItemThumbnailUrl(
+                serverUrl = serverUrl,
+                fullPath = path,
+                fileName = name,
+                isDir = isDir,
+                rawThumb = thumb,
+                sign = sign
+            ),
             rawType = rawType,
             category = FileUtils.classifyFile(name, isDir, rawType),
             hashInfo = hashInfo

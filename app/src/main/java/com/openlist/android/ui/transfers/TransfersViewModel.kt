@@ -62,8 +62,14 @@ class TransfersViewModel(
             _offlineState.update { it.copy(isLoading = true, errorMessage = null) }
             fileRepository.getOfflineDownloadTasks().fold(
                 onSuccess = { items ->
+                    val uniqueNamed = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                        items.mapIndexed { index, task ->
+                            val cleanName = task.name.ifBlank { task.id.ifBlank { "task_$index" } }
+                            task.copy(name = cleanName)
+                        }.distinctBy { it.name }
+                    }
                     _offlineState.update {
-                        it.copy(tasks = items, isLoading = false, errorMessage = null)
+                        it.copy(tasks = uniqueNamed, isLoading = false, errorMessage = null)
                     }
                 },
                 onFailure = { err ->

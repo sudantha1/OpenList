@@ -66,6 +66,7 @@ data class FileItem(
     val rawType: Int = 0,
     val category: FileCategory,
     val hashInfo: String = "",
+    val badgeLabel: String = "",
     val formattedSize: String = "",
     val formattedModified: String = "—",
     val listSubtitle: String = "—",

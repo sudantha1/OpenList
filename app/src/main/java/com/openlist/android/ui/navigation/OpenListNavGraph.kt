@@ -1,12 +1,19 @@
 package com.openlist.android.ui.navigation
 
 import android.net.Uri
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,6 +59,8 @@ import com.openlist.android.R
 import com.openlist.android.di.AppContainer
 import com.openlist.android.ui.auth.AuthScreen
 import com.openlist.android.ui.auth.AuthViewModel
+import com.openlist.android.ui.components.BatchUploadBottomSheet
+import com.openlist.android.ui.components.MinimizedUploadFloatingPill
 import com.openlist.android.ui.explorer.ExplorerScreen
 import com.openlist.android.ui.explorer.ExplorerViewModel
 import com.openlist.android.ui.gallery.GalleryViewModel
@@ -59,6 +68,7 @@ import com.openlist.android.ui.gallery.GalleryViewerScreen
 import com.openlist.android.ui.player.VideoPlayerActivity
 import com.openlist.android.ui.settings.SettingsScreen
 import com.openlist.android.ui.settings.SettingsViewModel
+import com.openlist.android.ui.theme.OpenListDesign
 import com.openlist.android.ui.transfers.TransfersScreen
 import com.openlist.android.ui.transfers.TransfersViewModel
 import com.openlist.android.ui.viewer.DocumentViewerScreen
@@ -105,12 +115,12 @@ fun OpenListNavGraph(
     val activeProfile by container.authRepository.activeProfileFlow.collectAsStateWithLifecycle()
     val allProfiles by container.authRepository.profilesFlow.collectAsStateWithLifecycle()
     val activeTransferCount by container.transferManager.activeTransferCountFlow.collectAsStateWithLifecycle()
+    val batchUploadState by container.transferManager.batchUploadStateFlow.collectAsStateWithLifecycle()
     val settings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle()
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route.orEmpty()
 
-    // Redirect to Auth screen automatically if all servers are removed
     LaunchedEffect(activeProfile, currentRoute) {
         if (activeProfile == null && !currentRoute.startsWith(Routes.AUTH)) {
             navController.navigate(Routes.AUTH) {
@@ -119,7 +129,6 @@ fun OpenListNavGraph(
         }
     }
 
-    // Open Transfers when tapped from Foreground Service notification
     LaunchedEffect(openTransfersTrigger) {
         if (openTransfersTrigger > 0 && activeProfile != null) {
             navController.navigate(Routes.TRANSFERS) {
@@ -140,14 +149,16 @@ fun OpenListNavGraph(
         drawerState = drawerState,
         gesturesEnabled = drawerGesturesEnabled,
         drawerContent = {
-            ModalDrawerSheet {
+            ModalDrawerSheet(
+                drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                drawerTonalElevation = 0.dp
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
                         .padding(vertical = 12.dp)
                 ) {
-                    // Drawer Brand Header with ic_app_logo.xml
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -157,7 +168,7 @@ fun OpenListNavGraph(
                         Image(
                             painter = painterResource(id = R.drawable.ic_app_logo),
                             contentDescription = "OpenList Logo",
-                            modifier = Modifier.size(48.dp)
+                            modifier = Modifier.size(46.dp)
                         )
                         Spacer(modifier = Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -175,7 +186,10 @@ fun OpenListNavGraph(
                         }
                     }
 
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    HorizontalDivider(
+                        color = OpenListDesign.hairlineColor,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
 
                     NavigationDrawerItem(
                         icon = { Icon(Icons.Outlined.Folder, contentDescription = null) },
@@ -223,7 +237,10 @@ fun OpenListNavGraph(
                     )
 
                     if (allProfiles.isNotEmpty()) {
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+                        HorizontalDivider(
+                            color = OpenListDesign.hairlineColor,
+                            modifier = Modifier.padding(vertical = 10.dp)
+                        )
                         Text(
                             text = "SERVERS",
                             style = MaterialTheme.typography.labelSmall,
@@ -290,167 +307,210 @@ fun OpenListNavGraph(
             }
         }
     ) {
-        NavHost(
-            navController = navController,
-            startDestination = startDestination
-        ) {
-            composable(
-                route = Routes.AUTH_EDIT,
-                arguments = listOf(
-                    navArgument("profileId") {
-                        type = NavType.StringType
-                        nullable = true
-                        defaultValue = null
-                    }
-                )
-            ) { backStackEntry ->
-                val editId = backStackEntry.arguments?.getString("profileId")
-                val authVm: AuthViewModel = viewModel(
-                    factory = AuthViewModel.factory(container.authRepository)
-                )
-                LaunchedEffect(editId) {
-                    val target = allProfiles.firstOrNull { it.id == editId }
-                    authVm.loadForEdit(target)
+        Box(modifier = Modifier.fillMaxSize()) {
+            NavHost(
+                navController = navController,
+                startDestination = startDestination,
+                enterTransition = {
+                    fadeIn(tween(180)) + scaleIn(initialScale = 0.96f, animationSpec = tween(180))
+                },
+                exitTransition = {
+                    fadeOut(tween(140))
+                },
+                popEnterTransition = {
+                    fadeIn(tween(180)) + scaleIn(initialScale = 0.96f, animationSpec = tween(180))
+                },
+                popExitTransition = {
+                    fadeOut(tween(140))
                 }
-                AuthScreen(
-                    viewModel = authVm,
-                    canNavigateBack = activeProfile != null && navController.previousBackStackEntry != null,
-                    onBack = { navController.popBackStack() },
-                    onConnected = {
-                        navController.navigate(Routes.EXPLORER) {
-                            popUpTo(0) { inclusive = true }
+            ) {
+                composable(
+                    route = Routes.AUTH_EDIT,
+                    arguments = listOf(
+                        navArgument("profileId") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
                         }
-                    }
-                )
-            }
-
-            composable(Routes.EXPLORER) {
-                val explorerVm: ExplorerViewModel = viewModel(
-                    factory = ExplorerViewModel.factory(
-                        authRepository = container.authRepository,
-                        fileRepository = container.fileRepository,
-                        playbackRepository = container.playbackRepository,
-                        settingsRepository = container.settingsRepository,
-                        transferManager = container.transferManager
                     )
-                )
-                ExplorerScreen(
-                    viewModel = explorerVm,
-                    pendingSharedUris = pendingSharedUris,
-                    onConsumeSharedUris = onConsumeSharedUris,
-                    onOpenDrawer = { scope.launch { drawerState.open() } },
-                    onAddServer = { navController.navigate(Routes.authRoute()) },
-                    onOpenMediaPlayer = { item ->
-                        context.startActivity(
-                            VideoPlayerActivity.createIntent(context, item.path)
+                ) { backStackEntry ->
+                    val editId = backStackEntry.arguments?.getString("profileId")
+                    val authVm: AuthViewModel = viewModel(
+                        factory = AuthViewModel.factory(container.authRepository)
+                    )
+                    LaunchedEffect(editId) {
+                        val target = allProfiles.firstOrNull { it.id == editId }
+                        authVm.loadForEdit(target)
+                    }
+                    AuthScreen(
+                        viewModel = authVm,
+                        canNavigateBack = activeProfile != null && navController.previousBackStackEntry != null,
+                        onBack = { navController.popBackStack() },
+                        onConnected = {
+                            navController.navigate(Routes.EXPLORER) {
+                                popUpTo(0) { inclusive = true }
+                            }
+                        }
+                    )
+                }
+
+                composable(Routes.EXPLORER) {
+                    val explorerVm: ExplorerViewModel = viewModel(
+                        factory = ExplorerViewModel.factory(
+                            authRepository = container.authRepository,
+                            fileRepository = container.fileRepository,
+                            playbackRepository = container.playbackRepository,
+                            settingsRepository = container.settingsRepository,
+                            transferManager = container.transferManager
                         )
-                    },
-                    onOpenImageGallery = { dirPath, filePath ->
-                        navController.navigate(Routes.galleryRoute(dirPath, filePath))
-                    },
-                    onOpenDocumentViewer = { item ->
-                        navController.navigate(Routes.documentRoute(item.path))
-                    },
-                    onOpenPdfViewer = { item ->
-                        navController.navigate(Routes.pdfRoute(item.path))
-                    }
+                    )
+                    ExplorerScreen(
+                        viewModel = explorerVm,
+                        pendingSharedUris = pendingSharedUris,
+                        onConsumeSharedUris = onConsumeSharedUris,
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onAddServer = { navController.navigate(Routes.authRoute()) },
+                        onNavigateTransfers = {
+                            navController.navigate(Routes.TRANSFERS) { launchSingleTop = true }
+                        },
+                        onNavigateSettings = {
+                            navController.navigate(Routes.SETTINGS) { launchSingleTop = true }
+                        },
+                        onOpenMediaPlayer = { item ->
+                            context.startActivity(
+                                VideoPlayerActivity.createIntent(context, item.path)
+                            )
+                        },
+                        onOpenImageGallery = { dirPath, filePath ->
+                            navController.navigate(Routes.galleryRoute(dirPath, filePath))
+                        },
+                        onOpenDocumentViewer = { item ->
+                            navController.navigate(Routes.documentRoute(item.path))
+                        },
+                        onOpenPdfViewer = { item ->
+                            navController.navigate(Routes.pdfRoute(item.path))
+                        }
+                    )
+                }
+
+                composable(Routes.TRANSFERS) {
+                    val transfersVm: TransfersViewModel = viewModel(
+                        factory = TransfersViewModel.factory(
+                            transferManager = container.transferManager,
+                            fileRepository = container.fileRepository
+                        )
+                    )
+                    TransfersScreen(
+                        viewModel = transfersVm,
+                        onOpenDrawer = { scope.launch { drawerState.open() } }
+                    )
+                }
+
+                composable(Routes.SETTINGS) {
+                    val settingsVm: SettingsViewModel = viewModel(
+                        factory = SettingsViewModel.factory(
+                            context = context,
+                            settingsRepository = container.settingsRepository,
+                            authRepository = container.authRepository,
+                            playbackRepository = container.playbackRepository
+                        )
+                    )
+                    SettingsScreen(
+                        viewModel = settingsVm,
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onAddServer = { navController.navigate(Routes.authRoute()) },
+                        onEditServer = { profile ->
+                            navController.navigate(Routes.authRoute(profile.id))
+                        }
+                    )
+                }
+
+                composable(
+                    route = Routes.GALLERY,
+                    arguments = listOf(
+                        navArgument("dir") { type = NavType.StringType },
+                        navArgument("file") { type = NavType.StringType }
+                    )
+                ) { entry ->
+                    val dirPath = entry.arguments?.getString("dir").orEmpty()
+                    val filePath = entry.arguments?.getString("file").orEmpty()
+                    val galleryVm: GalleryViewModel = viewModel(
+                        key = "gallery_${dirPath}_$filePath",
+                        factory = GalleryViewModel.factory(
+                            directoryPath = dirPath,
+                            initialFilePath = filePath,
+                            sortConfig = settings.sortConfig,
+                            fileRepository = container.fileRepository,
+                            transferManager = container.transferManager
+                        )
+                    )
+                    GalleryViewerScreen(
+                        viewModel = galleryVm,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(
+                    route = Routes.DOCUMENT,
+                    arguments = listOf(navArgument("path") { type = NavType.StringType })
+                ) { entry ->
+                    val path = entry.arguments?.getString("path").orEmpty()
+                    val docVm: DocumentViewerViewModel = viewModel(
+                        key = "doc_$path",
+                        factory = DocumentViewerViewModel.factory(
+                            filePath = path,
+                            fileRepository = container.fileRepository,
+                            transferManager = container.transferManager
+                        )
+                    )
+                    DocumentViewerScreen(
+                        viewModel = docVm,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(
+                    route = Routes.PDF,
+                    arguments = listOf(navArgument("path") { type = NavType.StringType })
+                ) { entry ->
+                    val path = entry.arguments?.getString("path").orEmpty()
+                    val pdfVm: PdfViewerViewModel = viewModel(
+                        key = "pdf_$path",
+                        factory = PdfViewerViewModel.factory(
+                            filePath = path,
+                            fileRepository = container.fileRepository,
+                            transferManager = container.transferManager
+                        )
+                    )
+                    PdfViewerScreen(
+                        viewModel = pdfVm,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+            }
+
+            // Show floating upload pill on non-Explorer, non-Gallery screens as well when minimized
+            if (currentRoute != Routes.EXPLORER && !currentRoute.startsWith("gallery")) {
+                MinimizedUploadFloatingPill(
+                    state = batchUploadState,
+                    onExpand = container.transferManager::expandUploadPopup,
+                    onDismissOrCancelAll = container.transferManager::dismissUploadPopup,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
                 )
             }
 
-            composable(Routes.TRANSFERS) {
-                val transfersVm: TransfersViewModel = viewModel(
-                    factory = TransfersViewModel.factory(
-                        transferManager = container.transferManager,
-                        fileRepository = container.fileRepository
-                    )
-                )
-                TransfersScreen(
-                    viewModel = transfersVm,
-                    onOpenDrawer = { scope.launch { drawerState.open() } }
-                )
-            }
-
-            composable(Routes.SETTINGS) {
-                val settingsVm: SettingsViewModel = viewModel(
-                    factory = SettingsViewModel.factory(
-                        context = context,
-                        settingsRepository = container.settingsRepository,
-                        authRepository = container.authRepository,
-                        playbackRepository = container.playbackRepository
-                    )
-                )
-                SettingsScreen(
-                    viewModel = settingsVm,
-                    onOpenDrawer = { scope.launch { drawerState.open() } },
-                    onAddServer = { navController.navigate(Routes.authRoute()) },
-                    onEditServer = { profile ->
-                        navController.navigate(Routes.authRoute(profile.id))
-                    }
-                )
-            }
-
-            composable(
-                route = Routes.GALLERY,
-                arguments = listOf(
-                    navArgument("dir") { type = NavType.StringType },
-                    navArgument("file") { type = NavType.StringType }
-                )
-            ) { entry ->
-                val dirPath = entry.arguments?.getString("dir").orEmpty()
-                val filePath = entry.arguments?.getString("file").orEmpty()
-                val galleryVm: GalleryViewModel = viewModel(
-                    key = "gallery_${dirPath}_$filePath",
-                    factory = GalleryViewModel.factory(
-                        directoryPath = dirPath,
-                        initialFilePath = filePath,
-                        sortConfig = settings.sortConfig,
-                        fileRepository = container.fileRepository,
-                        transferManager = container.transferManager
-                    )
-                )
-                GalleryViewerScreen(
-                    viewModel = galleryVm,
-                    onBack = { navController.popBackStack() }
-                )
-            }
-
-            composable(
-                route = Routes.DOCUMENT,
-                arguments = listOf(navArgument("path") { type = NavType.StringType })
-            ) { entry ->
-                val path = entry.arguments?.getString("path").orEmpty()
-                val docVm: DocumentViewerViewModel = viewModel(
-                    key = "doc_$path",
-                    factory = DocumentViewerViewModel.factory(
-                        filePath = path,
-                        fileRepository = container.fileRepository,
-                        transferManager = container.transferManager
-                    )
-                )
-                DocumentViewerScreen(
-                    viewModel = docVm,
-                    onBack = { navController.popBackStack() }
-                )
-            }
-
-            composable(
-                route = Routes.PDF,
-                arguments = listOf(navArgument("path") { type = NavType.StringType })
-            ) { entry ->
-                val path = entry.arguments?.getString("path").orEmpty()
-                val pdfVm: PdfViewerViewModel = viewModel(
-                    key = "pdf_$path",
-                    factory = PdfViewerViewModel.factory(
-                        filePath = path,
-                        fileRepository = container.fileRepository,
-                        transferManager = container.transferManager
-                    )
-                )
-                PdfViewerScreen(
-                    viewModel = pdfVm,
-                    onBack = { navController.popBackStack() }
-                )
-            }
+            // Global Real-Time Batch Upload Modal BottomSheet
+            BatchUploadBottomSheet(
+                state = batchUploadState,
+                onMinimize = container.transferManager::minimizeUploadPopup,
+                onDismissFinished = container.transferManager::dismissUploadPopup,
+                onCancelTask = container.transferManager::cancelTask,
+                onRetryTask = container.transferManager::resumeOrRetryTask,
+                onCancelBatch = container.transferManager::cancelAllUploads
+            )
         }
     }
 }

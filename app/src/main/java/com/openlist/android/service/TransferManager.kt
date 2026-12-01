@@ -21,23 +21,31 @@ import com.openlist.android.data.remote.OpenListApiService
 import com.openlist.android.data.remote.ProgressRequestBody
 import com.openlist.android.data.remote.dto.FsGetRequest
 import com.openlist.android.data.remote.interceptor.ActiveSessionHolder
+import com.openlist.android.domain.model.BatchUploadUiState
 import com.openlist.android.domain.model.FileItem
 import com.openlist.android.domain.model.ServerProfile
 import com.openlist.android.domain.model.TransferStatus
 import com.openlist.android.domain.model.TransferTask
 import com.openlist.android.domain.model.TransferType
+import com.openlist.android.domain.model.UploadPopupMode
 import com.openlist.android.util.FileUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -53,9 +61,13 @@ import java.util.concurrent.ConcurrentHashMap
 
 data class ActiveTransferSummary(
     val activeCount: Int = 0,
+    val batchCompletedCount: Int = 0,
+    val batchTotalCount: Int = 0,
     val primaryFileName: String = "",
     val overallProgressPercent: Int = 0,
     val totalSpeedBytesPerSec: Long = 0L,
+    val formattedBytesProgress: String = "",
+    val formattedEta: String = "",
     val isUpload: Boolean = false
 )
 
@@ -69,9 +81,15 @@ class TransferManager(
     private val scope: CoroutineScope
 ) {
 
-    private val concurrencySemaphore = Semaphore(permits = 2)
+    private val concurrencySemaphore = Semaphore(permits = MAX_CONCURRENT_TRANSFERS)
     private val runningJobs = ConcurrentHashMap<String, Job>()
     private val canceledOrPausedFlags = ConcurrentHashMap<String, TransferStatus>()
+
+    private val _uploadPopupMode = MutableStateFlow(UploadPopupMode.HIDDEN)
+    private val _batchUploadIds = MutableStateFlow<LinkedHashSet<String>>(linkedSetOf())
+
+    private val _uploadCompletedDirs = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val uploadCompletedDirs: SharedFlow<String> = _uploadCompletedDirs.asSharedFlow()
 
     val transfersFlow: StateFlow<List<TransferTask>> = transferDao.observeAllTransfers()
         .map { entities -> entities.map { it.toDomain() } }
@@ -85,35 +103,137 @@ class TransferManager(
         .flowOn(Dispatchers.Default)
         .stateIn(scope, SharingStarted.WhileSubscribed(5_000), 0)
 
-    val activeSummaryFlow: Flow<ActiveTransferSummary> = transfersFlow.map { tasks ->
+    val batchUploadStateFlow: StateFlow<BatchUploadUiState> = combine(
+        transfersFlow,
+        _batchUploadIds,
+        _uploadPopupMode
+    ) { allTasks, trackedIds, popupMode ->
+        computeBatchUploadUiState(allTasks, trackedIds, popupMode)
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000), BatchUploadUiState())
+
+    val activeSummaryFlow: Flow<ActiveTransferSummary> = combine(
+        transfersFlow,
+        _batchUploadIds
+    ) { tasks, trackedUploadIds ->
         val active = tasks.filter {
             it.status == TransferStatus.RUNNING || it.status == TransferStatus.QUEUED
         }
         if (active.isEmpty()) {
             ActiveTransferSummary(activeCount = 0)
         } else {
-            val running = active.filter { it.status == TransferStatus.RUNNING }
-            val primary = running.firstOrNull() ?: active.first()
-            val knownTotal = active.sumOf { it.totalBytes }
-            val knownTransferred = active.sumOf { it.transferredBytes }
-            val percent = if (knownTotal > 0L) {
-                ((knownTransferred.toDouble() / knownTotal.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+            val activeUploads = active.filter { it.type == TransferType.UPLOAD }
+            if (activeUploads.isNotEmpty()) {
+                val batchTasks = if (trackedUploadIds.isNotEmpty()) {
+                    val byId = tasks.associateBy { it.id }
+                    trackedUploadIds.mapNotNull { byId[it] }
+                        .filter { it.type == TransferType.UPLOAD && it.status != TransferStatus.CANCELED }
+                        .ifEmpty { activeUploads }
+                } else {
+                    activeUploads
+                }
+                val runningUploads = batchTasks.filter { it.status == TransferStatus.RUNNING }
+                val primary = runningUploads.firstOrNull() ?: activeUploads.first()
+                val completedCount = batchTasks.count { it.status == TransferStatus.COMPLETED }
+                val totalCount = batchTasks.size.coerceAtLeast(activeUploads.size)
+                val knownTotal = batchTasks.sumOf { it.totalBytes.coerceAtLeast(0L) }
+                val knownTransferred = batchTasks.sumOf {
+                    if (it.status == TransferStatus.COMPLETED && it.totalBytes > 0L) {
+                        it.totalBytes
+                    } else {
+                        it.transferredBytes.coerceAtLeast(0L)
+                    }
+                }
+                val totalSpeed = runningUploads.sumOf { it.speedBytesPerSec }
+                val percent = if (knownTotal > 0L) {
+                    ((knownTransferred.toDouble() / knownTotal.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+                } else {
+                    primary.progressPercent
+                }
+                val remainingBytes = (knownTotal - knownTransferred).coerceAtLeast(0L)
+                ActiveTransferSummary(
+                    activeCount = activeUploads.size,
+                    batchCompletedCount = completedCount,
+                    batchTotalCount = totalCount,
+                    primaryFileName = primary.fileName,
+                    overallProgressPercent = percent,
+                    totalSpeedBytesPerSec = totalSpeed,
+                    formattedBytesProgress = if (knownTotal > 0L) {
+                        "${FileUtils.formatBytes(knownTransferred)} / ${FileUtils.formatBytes(knownTotal)}"
+                    } else {
+                        FileUtils.formatBytes(knownTransferred)
+                    },
+                    formattedEta = FileUtils.formatEta(remainingBytes, totalSpeed),
+                    isUpload = true
+                )
             } else {
-                primary.progressPercent
+                val running = active.filter { it.status == TransferStatus.RUNNING }
+                val primary = running.firstOrNull() ?: active.first()
+                val knownTotal = active.sumOf { it.totalBytes.coerceAtLeast(0L) }
+                val knownTransferred = active.sumOf { it.transferredBytes.coerceAtLeast(0L) }
+                val totalSpeed = running.sumOf { it.speedBytesPerSec }
+                val percent = if (knownTotal > 0L) {
+                    ((knownTransferred.toDouble() / knownTotal.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+                } else {
+                    primary.progressPercent
+                }
+                val remainingBytes = (knownTotal - knownTransferred).coerceAtLeast(0L)
+                ActiveTransferSummary(
+                    activeCount = active.size,
+                    batchCompletedCount = 0,
+                    batchTotalCount = active.size,
+                    primaryFileName = primary.fileName,
+                    overallProgressPercent = percent,
+                    totalSpeedBytesPerSec = totalSpeed,
+                    formattedBytesProgress = if (knownTotal > 0L) {
+                        "${FileUtils.formatBytes(knownTransferred)} / ${FileUtils.formatBytes(knownTotal)}"
+                    } else {
+                        FileUtils.formatBytes(knownTransferred)
+                    },
+                    formattedEta = FileUtils.formatEta(remainingBytes, totalSpeed),
+                    isUpload = false
+                )
             }
-            ActiveTransferSummary(
-                activeCount = active.size,
-                primaryFileName = primary.fileName,
-                overallProgressPercent = percent,
-                totalSpeedBytesPerSec = running.sumOf { it.speedBytesPerSec },
-                isUpload = primary.type == TransferType.UPLOAD
-            )
         }
     }.flowOn(Dispatchers.Default)
 
     init {
         scope.launch(Dispatchers.IO) {
             transferDao.markInterruptedRunningTasksPaused()
+        }
+    }
+
+    fun expandUploadPopup() {
+        _uploadPopupMode.value = UploadPopupMode.EXPANDED
+    }
+
+    fun minimizeUploadPopup() {
+        val currentIds = _batchUploadIds.value
+        val hasActive = transfersFlow.value.any {
+            it.type == TransferType.UPLOAD &&
+                (currentIds.isEmpty() || it.id in currentIds) &&
+                (it.status == TransferStatus.RUNNING || it.status == TransferStatus.QUEUED)
+        }
+        _uploadPopupMode.value = if (hasActive) {
+            UploadPopupMode.MINIMIZED
+        } else {
+            UploadPopupMode.HIDDEN
+        }
+    }
+
+    fun dismissUploadPopup() {
+        val currentIds = _batchUploadIds.value
+        val hasActive = transfersFlow.value.any {
+            it.type == TransferType.UPLOAD &&
+                (currentIds.isEmpty() || it.id in currentIds) &&
+                (it.status == TransferStatus.RUNNING || it.status == TransferStatus.QUEUED)
+        }
+        if (hasActive) {
+            _uploadPopupMode.value = UploadPopupMode.MINIMIZED
+        } else {
+            _uploadPopupMode.value = UploadPopupMode.HIDDEN
+            _batchUploadIds.value = linkedSetOf()
         }
     }
 
@@ -124,7 +244,7 @@ class TransferManager(
     ): Int = withContext(Dispatchers.IO) {
         val server = sessionHolder.activeProfile ?: return@withContext 0
         val cleanRemoteDir = FileUtils.normalizePath(remoteDirectory)
-        var addedCount = 0
+        val createdIds = ArrayList<String>(uris.size)
 
         for (uri in uris) {
             runCatching {
@@ -136,8 +256,9 @@ class TransferManager(
             val meta = inspectContentUri(uri)
             val remoteFilePath = FileUtils.joinPath(cleanRemoteDir, meta.displayName)
             val now = System.currentTimeMillis()
+            val id = UUID.randomUUID().toString()
             val entity = TransferTaskEntity(
-                id = UUID.randomUUID().toString(),
+                id = id,
                 serverId = server.id,
                 type = TransferType.UPLOAD.name,
                 fileName = meta.displayName,
@@ -155,13 +276,27 @@ class TransferManager(
                 updatedAt = now
             )
             transferDao.upsert(entity)
-            addedCount++
+            createdIds.add(id)
         }
 
-        if (addedCount > 0) {
+        if (createdIds.isNotEmpty()) {
+            val activeUploadSnapshot = transfersFlow.value.any {
+                it.type == TransferType.UPLOAD &&
+                    it.id in _batchUploadIds.value &&
+                    (it.status == TransferStatus.RUNNING || it.status == TransferStatus.QUEUED)
+            }
+            _batchUploadIds.update { prev ->
+                val next = LinkedHashSet<String>()
+                if (activeUploadSnapshot) {
+                    next.addAll(prev)
+                }
+                next.addAll(createdIds)
+                next
+            }
+            _uploadPopupMode.value = UploadPopupMode.EXPANDED
             ensureServiceAndDispatch()
         }
-        addedCount
+        createdIds.size
     }
 
     suspend fun enqueueDownloads(
@@ -221,6 +356,11 @@ class TransferManager(
                     updatedAt = System.currentTimeMillis()
                 )
             )
+            if (existing.type == TransferType.UPLOAD.name) {
+                _batchUploadIds.update { prev ->
+                    LinkedHashSet<String>(prev).apply { add(taskId) }
+                }
+            }
             ensureServiceAndDispatch()
         }
     }
@@ -234,11 +374,24 @@ class TransferManager(
         }
     }
 
+    fun cancelAllUploads() {
+        val activeUploadIds = transfersFlow.value
+            .filter {
+                it.type == TransferType.UPLOAD &&
+                    (it.status == TransferStatus.RUNNING || it.status == TransferStatus.QUEUED)
+            }
+            .map { it.id }
+        activeUploadIds.forEach { cancelTask(it) }
+        _uploadPopupMode.value = UploadPopupMode.HIDDEN
+        _batchUploadIds.value = linkedSetOf()
+    }
+
     fun cancelAllActive() {
         val activeIds = transfersFlow.value
             .filter { it.status == TransferStatus.RUNNING || it.status == TransferStatus.QUEUED }
             .map { it.id }
         activeIds.forEach { cancelTask(it) }
+        _uploadPopupMode.value = UploadPopupMode.HIDDEN
     }
 
     fun deleteTask(taskId: String) {
@@ -374,7 +527,6 @@ class TransferManager(
             }
         )
 
-        // Ensure upload targets this task's server even if user switched servers mid-transfer
         val uploadUrl = "${server.normalizedServerUrl}/api/fs/put"
         val reqBuilder = Request.Builder()
             .url(uploadUrl)
@@ -384,6 +536,9 @@ class TransferManager(
             .header("Overwrite", "true")
             .header("Last-Modified", System.currentTimeMillis().toString())
 
+        if (entity.totalBytes >= 0L) {
+            reqBuilder.header("X-File-Size", entity.totalBytes.toString())
+        }
         if (!server.isGuest && server.token.isNotBlank()) {
             reqBuilder.header("Authorization", server.token)
         }
@@ -398,18 +553,19 @@ class TransferManager(
             }
         }
 
+        val finalTotal = entity.totalBytes.coerceAtLeast(0L)
         transferDao.updateProgress(
             id = entity.id,
-            transferredBytes = entity.totalBytes,
-            totalBytes = entity.totalBytes,
+            transferredBytes = finalTotal,
+            totalBytes = finalTotal,
             speedBytesPerSec = 0L,
             status = TransferStatus.COMPLETED.name,
             updatedAt = System.currentTimeMillis()
         )
+        _uploadCompletedDirs.tryEmit(FileUtils.parentPathOf(entity.remotePath))
     }
 
     private suspend fun runDownload(entity: TransferTaskEntity, server: ServerProfile) {
-        // Resolve fresh raw_url via /api/fs/get against task's server
         val prevActive = sessionHolder.activeProfile
         if (prevActive?.id != server.id) {
             sessionHolder.updateProfile(server)
@@ -465,6 +621,7 @@ class TransferManager(
                         var downloaded = startOffset
                         var windowBytes = 0L
                         var lastEmitTimeMs = System.currentTimeMillis()
+                        var smoothedSpeed = 0L
 
                         while (true) {
                             if (canceledOrPausedFlags.containsKey(entity.id)) {
@@ -478,13 +635,18 @@ class TransferManager(
 
                             val now = System.currentTimeMillis()
                             val elapsed = now - lastEmitTimeMs
-                            if (elapsed >= 300L) {
-                                val speed = (windowBytes * 1000L) / elapsed.coerceAtLeast(1L)
+                            if (elapsed >= 500L) {
+                                val instantSpeed = (windowBytes * 1000L) / elapsed.coerceAtLeast(1L)
+                                smoothedSpeed = if (smoothedSpeed <= 0L) {
+                                    instantSpeed
+                                } else {
+                                    (smoothedSpeed * 3L + instantSpeed * 7L) / 10L
+                                }
                                 transferDao.updateProgress(
                                     id = entity.id,
                                     transferredBytes = downloaded,
                                     totalBytes = totalExpected,
-                                    speedBytesPerSec = speed,
+                                    speedBytesPerSec = smoothedSpeed,
                                     status = TransferStatus.RUNNING.name,
                                     updatedAt = now
                                 )
@@ -519,6 +681,122 @@ class TransferManager(
                 savedUri = savedDestinationUri
             )
         }
+    }
+
+    private fun computeBatchUploadUiState(
+        allTasks: List<TransferTask>,
+        trackedIds: Set<String>,
+        requestedMode: UploadPopupMode
+    ): BatchUploadUiState {
+        val activeUploads = allTasks.filter {
+            it.type == TransferType.UPLOAD &&
+                (it.status == TransferStatus.RUNNING || it.status == TransferStatus.QUEUED)
+        }
+
+        val batchTasks: List<TransferTask> = if (trackedIds.isNotEmpty()) {
+            val mapById = allTasks.associateBy { it.id }
+            trackedIds.mapNotNull { mapById[it] }.filter { it.type == TransferType.UPLOAD }
+        } else {
+            activeUploads
+        }
+
+        if (batchTasks.isEmpty()) {
+            return BatchUploadUiState(mode = UploadPopupMode.HIDDEN)
+        }
+
+        val effectiveMode = when {
+            requestedMode != UploadPopupMode.HIDDEN -> requestedMode
+            activeUploads.isNotEmpty() -> UploadPopupMode.MINIMIZED
+            else -> UploadPopupMode.HIDDEN
+        }
+        if (effectiveMode == UploadPopupMode.HIDDEN) {
+            return BatchUploadUiState(mode = UploadPopupMode.HIDDEN)
+        }
+
+        val nonCanceled = batchTasks.filter { it.status != TransferStatus.CANCELED }
+        val relevantTasks = nonCanceled.ifEmpty { batchTasks }
+
+        val running = relevantTasks.filter { it.status == TransferStatus.RUNNING }
+        val queued = relevantTasks.filter { it.status == TransferStatus.QUEUED }
+        val completedCount = relevantTasks.count { it.status == TransferStatus.COMPLETED }
+        val failedCount = relevantTasks.count { it.status == TransferStatus.FAILED }
+        val activeCount = running.size + queued.size
+        val totalCount = relevantTasks.size
+
+        val orderedTasks = buildList {
+            addAll(running)
+            addAll(queued)
+            addAll(batchTasks.filter { it.status == TransferStatus.FAILED })
+            addAll(batchTasks.filter { it.status == TransferStatus.COMPLETED })
+            addAll(batchTasks.filter { it.status == TransferStatus.CANCELED })
+        }.distinctBy { it.id }
+
+        val primary = running.firstOrNull() ?: queued.firstOrNull() ?: orderedTasks.firstOrNull()
+
+        val totalBytes = relevantTasks.sumOf { it.totalBytes.coerceAtLeast(0L) }
+        val transferredBytes = relevantTasks.sumOf { task ->
+            if (task.status == TransferStatus.COMPLETED && task.totalBytes > 0L) {
+                task.totalBytes
+            } else {
+                task.transferredBytes.coerceAtLeast(0L)
+            }
+        }
+        val overallFraction = when {
+            totalBytes > 0L -> (transferredBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+            totalCount > 0 -> (completedCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f)
+            else -> 0f
+        }
+        val overallPercent = (overallFraction * 100f).toInt().coerceIn(0, 100)
+
+        val totalSpeed = running.sumOf { it.speedBytesPerSec }
+        val remainingBytes = (totalBytes - transferredBytes).coerceAtLeast(0L)
+        val formattedSpeed = if (activeCount > 0) FileUtils.formatSpeed(totalSpeed) else ""
+        val formattedEta = if (activeCount > 0) FileUtils.formatEta(remainingBytes, totalSpeed) else ""
+
+        val currentFileNumber = (completedCount + 1).coerceAtMost(totalCount.coerceAtLeast(1))
+        val batchTitle = when {
+            activeCount > 0 && totalCount > 1 -> "Uploading $currentFileNumber of $totalCount files"
+            activeCount > 0 -> "Uploading 1 of 1 file"
+            failedCount > 0 -> "Completed with $failedCount error(s)"
+            else -> "Uploaded $completedCount of $totalCount file(s)"
+        }
+
+        val formattedBatchBytes = if (totalBytes > 0L) {
+            "${FileUtils.formatBytes(transferredBytes)} / ${FileUtils.formatBytes(totalBytes)}"
+        } else {
+            FileUtils.formatBytes(transferredBytes)
+        }
+
+        val pillLabel = when {
+            activeCount > 0 && totalSpeed > 0L -> "Uploading $overallPercent% • $formattedSpeed"
+            activeCount > 0 -> "Uploading $overallPercent% • Preparing…"
+            failedCount > 0 -> "Upload finished ($failedCount failed)"
+            else -> "Upload complete • $completedCount file(s)"
+        }
+
+        val pillSubLabel = when {
+            activeCount > 0 && formattedEta.isNotBlank() -> "$batchTitle • $formattedEta"
+            activeCount > 0 -> "$batchTitle • $formattedBatchBytes"
+            else -> formattedBatchBytes
+        }
+
+        return BatchUploadUiState(
+            mode = effectiveMode,
+            tasks = orderedTasks,
+            primaryTask = primary,
+            totalFilesCount = totalCount,
+            completedFilesCount = completedCount,
+            activeFilesCount = activeCount,
+            failedFilesCount = failedCount,
+            overallFraction = overallFraction,
+            overallPercent = overallPercent,
+            formattedBatchTitle = batchTitle,
+            formattedBatchBytes = formattedBatchBytes,
+            formattedSpeed = formattedSpeed,
+            formattedEta = formattedEta,
+            formattedPillLabel = pillLabel,
+            formattedPillSubLabel = pillSubLabel
+        )
     }
 
     private fun publishToDownloadsOpenList(
@@ -641,22 +919,40 @@ class TransferManager(
     private fun TransferTaskEntity.toDomain(): TransferTask {
         val parsedStatus = runCatching { TransferStatus.valueOf(status) }.getOrDefault(TransferStatus.FAILED)
         val parsedType = runCatching { TransferType.valueOf(type) }.getOrDefault(TransferType.DOWNLOAD)
-        val fraction = if (totalBytes > 0L) {
-            (transferredBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+        val safeTotal = totalBytes.coerceAtLeast(0L)
+        val safeTransferred = transferredBytes.coerceAtLeast(0L)
+        val fraction = if (safeTotal > 0L) {
+            (safeTransferred.toDouble() / safeTotal.toDouble()).toFloat().coerceIn(0f, 1f)
         } else {
             if (parsedStatus == TransferStatus.COMPLETED) 1f else 0f
         }
         val percent = (fraction * 100f).toInt().coerceIn(0, 100)
+        val transferredPair = if (safeTotal > 0L) {
+            "${FileUtils.formatBytes(safeTransferred)} / ${FileUtils.formatBytes(safeTotal)}"
+        } else {
+            FileUtils.formatBytes(safeTransferred)
+        }
+        val speedStr = if (parsedStatus == TransferStatus.RUNNING && speedBytesPerSec > 0L) {
+            FileUtils.formatSpeed(speedBytesPerSec)
+        } else {
+            ""
+        }
+        val remaining = (safeTotal - safeTransferred).coerceAtLeast(0L)
+        val etaStr = if (parsedStatus == TransferStatus.RUNNING && speedBytesPerSec > 0L && remaining > 0L) {
+            FileUtils.formatEta(remaining, speedBytesPerSec)
+        } else {
+            ""
+        }
         val progressText = buildString {
-            append(FileUtils.formatBytes(transferredBytes))
-            if (totalBytes > 0L) {
-                append(" / ")
-                append(FileUtils.formatBytes(totalBytes))
-                append(" ($percent%)")
+            append(transferredPair)
+            if (safeTotal > 0L) {
+                append(" • $percent%")
             }
-            if (parsedStatus == TransferStatus.RUNNING && speedBytesPerSec > 0L) {
-                append(" · ")
-                append(FileUtils.formatSpeed(speedBytesPerSec))
+            if (speedStr.isNotBlank()) {
+                append(" • $speedStr")
+            }
+            if (etaStr.isNotBlank()) {
+                append(" • $etaStr")
             }
         }
 
@@ -677,7 +973,14 @@ class TransferManager(
             folderPassword = folderPassword,
             createdAt = createdAt,
             updatedAt = updatedAt,
-            formattedProgressText = progressText
+            formattedProgressText = progressText,
+            formattedTransferredPair = transferredPair,
+            formattedSpeed = speedStr,
+            formattedEta = etaStr
         )
+    }
+
+    companion object {
+        const val MAX_CONCURRENT_TRANSFERS = 2
     }
 }

@@ -16,6 +16,12 @@ enum class TransferStatus {
     CANCELED
 }
 
+enum class UploadPopupMode {
+    HIDDEN,
+    EXPANDED,
+    MINIMIZED
+}
+
 @Immutable
 data class TransferTask(
     val id: String,
@@ -34,7 +40,10 @@ data class TransferTask(
     val folderPassword: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-    val formattedProgressText: String = "0 B"
+    val formattedProgressText: String = "0 B",
+    val formattedTransferredPair: String = "0 B",
+    val formattedSpeed: String = "",
+    val formattedEta: String = ""
 ) {
     val name: String
         get() = id
@@ -48,6 +57,31 @@ data class TransferTask(
 
     val progressPercent: Int
         get() = (progressFraction * 100f).toInt().coerceIn(0, 100)
+}
+
+@Immutable
+data class BatchUploadUiState(
+    val mode: UploadPopupMode = UploadPopupMode.HIDDEN,
+    val tasks: List<TransferTask> = emptyList(),
+    val primaryTask: TransferTask? = null,
+    val totalFilesCount: Int = 0,
+    val completedFilesCount: Int = 0,
+    val activeFilesCount: Int = 0,
+    val failedFilesCount: Int = 0,
+    val overallFraction: Float = 0f,
+    val overallPercent: Int = 0,
+    val formattedBatchTitle: String = "",
+    val formattedBatchBytes: String = "",
+    val formattedSpeed: String = "",
+    val formattedEta: String = "",
+    val formattedPillLabel: String = "",
+    val formattedPillSubLabel: String = ""
+) {
+    val hasActiveUploads: Boolean
+        get() = activeFilesCount > 0
+
+    val isVisible: Boolean
+        get() = mode != UploadPopupMode.HIDDEN && tasks.isNotEmpty()
 }
 
 @Immutable

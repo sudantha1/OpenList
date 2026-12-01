@@ -5,7 +5,18 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,10 +27,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,6 +58,7 @@ import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.CreateNewFolder
@@ -55,10 +67,10 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.PushPin
@@ -66,24 +78,24 @@ import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SelectAll
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Storage
-import androidx.compose.material3.BottomAppBar
+import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -91,6 +103,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -103,8 +116,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -116,8 +136,14 @@ import com.openlist.android.domain.model.PlaybackResumeInfo
 import com.openlist.android.domain.model.SortField
 import com.openlist.android.domain.model.VideoPlayerMode
 import com.openlist.android.domain.model.ViewMode
+import com.openlist.android.ui.components.ExplorerGridSkeleton
+import com.openlist.android.ui.components.ExplorerListSkeleton
 import com.openlist.android.ui.components.FileThumbnailOrIcon
+import com.openlist.android.ui.components.GridFilePreviewHeader
 import com.openlist.android.ui.components.MarkdownContent
+import com.openlist.android.ui.components.MinimalEmptyOrErrorState
+import com.openlist.android.ui.components.MinimizedUploadFloatingPill
+import com.openlist.android.ui.theme.OpenListDesign
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -127,6 +153,8 @@ fun ExplorerScreen(
     onConsumeSharedUris: () -> Unit,
     onOpenDrawer: () -> Unit,
     onAddServer: () -> Unit,
+    onNavigateTransfers: () -> Unit,
+    onNavigateSettings: () -> Unit,
     onOpenMediaPlayer: (FileItem) -> Unit,
     onOpenImageGallery: (directoryPath: String, initialFilePath: String) -> Unit,
     onOpenDocumentViewer: (FileItem) -> Unit,
@@ -138,15 +166,35 @@ fun ExplorerScreen(
     val activeServer by viewModel.activeServer.collectAsStateWithLifecycle()
     val allServers by viewModel.allServers.collectAsStateWithLifecycle()
     val progressMap by viewModel.playbackProgressMap.collectAsStateWithLifecycle()
+    val batchUploadState by viewModel.batchUploadState.collectAsStateWithLifecycle()
+    val activeTransferCount by viewModel.activeTransferCount.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val snackbarHostState = remember { SnackbarHostState() }
 
     var showSortMenu by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showServerMenu by remember { mutableStateOf(false) }
-    var showFabMenu by remember { mutableStateOf(false) }
     var readmeExpanded by rememberSaveable(state.currentPath) { mutableStateOf(false) }
+    var bottomBarVisible by remember { mutableStateOf(true) }
+
+    val nestedScrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < -10f) {
+                    bottomBarVisible = false
+                } else if (available.y > 10f) {
+                    bottomBarVisible = true
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
+    LaunchedEffect(state.currentPath, state.isMultiSelectMode) {
+        bottomBarVisible = true
+    }
 
     val sortedItems = state.sortedItems
 
@@ -183,6 +231,7 @@ fun ExplorerScreen(
 
     fun handleItemClick(item: FileItem) {
         if (state.isMultiSelectMode) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             viewModel.toggleSelection(item)
             return
         }
@@ -207,27 +256,52 @@ fun ExplorerScreen(
         }
     }
 
+    fun handleItemLongClick(item: FileItem) {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        viewModel.toggleSelection(item)
+    }
+
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.padding(bottom = 76.dp)
+            )
+        },
         topBar = {
             if (state.isMultiSelectMode) {
                 TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ),
                     navigationIcon = {
                         IconButton(onClick = viewModel::clearMultiSelect) {
                             Icon(Icons.Filled.Close, contentDescription = "Exit multi-select")
                         }
                     },
                     title = {
-                        Text("${state.selectedPaths.size} selected")
+                        Text(
+                            text = "${state.selectedPaths.size} selected",
+                            style = MaterialTheme.typography.titleMedium
+                        )
                     },
                     actions = {
-                        IconButton(onClick = viewModel::selectAll) {
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.selectAll()
+                            }
+                        ) {
                             Icon(Icons.Outlined.SelectAll, contentDescription = "Select all")
                         }
                     }
                 )
             } else {
                 TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background
+                    ),
                     navigationIcon = {
                         IconButton(onClick = onOpenDrawer) {
                             Icon(Icons.Filled.Menu, contentDescription = "Navigation menu")
@@ -237,9 +311,9 @@ fun ExplorerScreen(
                         Box {
                             Column(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(10.dp))
                                     .clickable { showServerMenu = true }
-                                    .padding(vertical = 2.dp, horizontal = 4.dp)
+                                    .padding(vertical = 2.dp, horizontal = 6.dp)
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
@@ -251,12 +325,13 @@ fun ExplorerScreen(
                                     Icon(
                                         imageVector = Icons.Outlined.ExpandMore,
                                         contentDescription = "Switch server",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
                                 if (state.provider.isNotBlank()) {
                                     Text(
-                                        text = "${state.provider}${if (state.isFromCache) " · Cached" else ""}",
+                                        text = "${state.provider}${if (state.isFromCache) " • Cached" else ""}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.primary
                                     )
@@ -297,7 +372,7 @@ fun ExplorerScreen(
                                         }
                                     )
                                 }
-                                HorizontalDivider()
+                                HorizontalDivider(color = OpenListDesign.hairlineColor)
                                 DropdownMenuItem(
                                     text = { Text("Add Server Profile…") },
                                     leadingIcon = { Icon(Icons.Outlined.Add, contentDescription = null) },
@@ -359,7 +434,7 @@ fun ExplorerScreen(
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Upload Files") },
+                                    text = { Text("Upload Batch…") },
                                     leadingIcon = { Icon(Icons.Outlined.CloudUpload, contentDescription = null) },
                                     onClick = {
                                         showOverflowMenu = false
@@ -371,193 +446,225 @@ fun ExplorerScreen(
                     }
                 )
             }
-        },
-        bottomBar = {
-            AnimatedVisibility(visible = state.isMultiSelectMode) {
-                BottomAppBar(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly
-                    ) {
-                        BatchActionButton(
-                            icon = Icons.Outlined.Download,
-                            label = "Download",
-                            onClick = viewModel::downloadSelectedItems
-                        )
-                        BatchActionButton(
-                            icon = Icons.AutoMirrored.Outlined.DriveFileMove,
-                            label = "Move",
-                            onClick = { viewModel.openBatchFolderPicker(FolderTransferAction.MOVE) }
-                        )
-                        BatchActionButton(
-                            icon = Icons.Outlined.ContentCopy,
-                            label = "Copy",
-                            onClick = { viewModel.openBatchFolderPicker(FolderTransferAction.COPY) }
-                        )
-                        BatchActionButton(
-                            icon = Icons.Outlined.Delete,
-                            label = "Delete",
-                            isDestructive = true,
-                            onClick = viewModel::promptBatchDelete
-                        )
-                    }
-                }
-            }
-        },
-        floatingActionButton = {
-            if (!state.isMultiSelectMode && activeServer != null) {
-                Box {
-                    FloatingActionButton(
-                        onClick = { showFabMenu = true },
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ) {
-                        Icon(Icons.Outlined.Add, contentDescription = "Upload or create folder")
-                    }
-                    DropdownMenu(
-                        expanded = showFabMenu,
-                        onDismissRequest = { showFabMenu = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Upload Files") },
-                            leadingIcon = { Icon(Icons.Outlined.CloudUpload, contentDescription = null) },
-                            onClick = {
-                                showFabMenu = false
-                                uploadPickerLauncher.launch(arrayOf("*/*"))
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("New Folder") },
-                            leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, contentDescription = null) },
-                            onClick = {
-                                showFabMenu = false
-                                viewModel.showCreateFolder(true)
-                            }
-                        )
-                    }
-                }
-            }
         }
     ) { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .padding(top = innerPadding.calculateTopPadding())
+                .nestedScroll(nestedScrollConnection)
         ) {
-            // Shared files banner when launched via Android ACTION_SEND / ACTION_SEND_MULTIPLE
-            if (pendingSharedUris.isNotEmpty()) {
-                ElevatedCard(
-                    colors = CardDefaults.elevatedCardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Row(
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Shared files banner when launched via Android ACTION_SEND / ACTION_SEND_MULTIPLE
+                if (pendingSharedUris.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.CloudUpload,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Upload ${pendingSharedUris.size} shared file(s)",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Text(
-                                text = "Destination: ${state.currentPath}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
-                        TextButton(onClick = onConsumeSharedUris) {
-                            Text("Cancel")
-                        }
-                        Button(
-                            onClick = {
-                                viewModel.uploadUrisToCurrentFolder(pendingSharedUris)
-                                onConsumeSharedUris()
-                            }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Upload Here")
+                            Icon(
+                                imageVector = Icons.Outlined.CloudUpload,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Upload ${pendingSharedUris.size} shared file(s)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "Destination: ${state.currentPath}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            TextButton(onClick = onConsumeSharedUris) {
+                                Text("Cancel")
+                            }
+                            Button(
+                                onClick = {
+                                    viewModel.uploadUrisToCurrentFolder(pendingSharedUris)
+                                    onConsumeSharedUris()
+                                },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Upload")
+                            }
+                        }
+                    }
+                }
+
+                // Horizontal Scrollable Breadcrumb Bar
+                BreadcrumbBar(
+                    breadcrumbs = state.breadcrumbs,
+                    onBreadcrumbClick = { target -> viewModel.navigateTo(target) }
+                )
+
+                HorizontalDivider(color = OpenListDesign.hairlineColor)
+
+                PullToRefreshBox(
+                    isRefreshing = state.isRefreshing,
+                    onRefresh = viewModel::refreshCurrentDirectory,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    AnimatedContent(
+                        targetState = state.currentPath,
+                        transitionSpec = {
+                            (fadeIn(tween(180)) + scaleIn(initialScale = 0.96f, animationSpec = tween(180)))
+                                .togetherWith(fadeOut(tween(120)))
+                        },
+                        label = "folderTransition"
+                    ) { _ ->
+                        when {
+                            state.isLoadingInitial && sortedItems.isEmpty() -> {
+                                if (settings.viewMode == ViewMode.LIST) {
+                                    ExplorerListSkeleton()
+                                } else {
+                                    ExplorerGridSkeleton()
+                                }
+                            }
+                            !state.errorMessage.isNullOrBlank() && sortedItems.isEmpty() -> {
+                                MinimalEmptyOrErrorState(
+                                    icon = Icons.Outlined.CloudOff,
+                                    title = "Unable to load folder",
+                                    subtitle = state.errorMessage.orEmpty(),
+                                    actionLabel = "Retry",
+                                    onAction = { viewModel.navigateTo(state.currentPath) },
+                                    isError = true
+                                )
+                            }
+                            sortedItems.isEmpty() -> {
+                                MinimalEmptyOrErrorState(
+                                    icon = Icons.Outlined.FolderOff,
+                                    title = "This folder is empty",
+                                    subtitle = "Upload photos, videos, or documents into this directory.",
+                                    actionLabel = "Upload Files",
+                                    onAction = { uploadPickerLauncher.launch(arrayOf("*/*")) }
+                                )
+                            }
+                            settings.viewMode == ViewMode.LIST -> {
+                                ExplorerListView(
+                                    items = sortedItems,
+                                    selectedPaths = state.selectedPaths,
+                                    progressMap = progressMap,
+                                    readme = state.readme,
+                                    readmeExpanded = readmeExpanded,
+                                    onToggleReadme = { readmeExpanded = !readmeExpanded },
+                                    isLoadingMore = state.isLoadingMore,
+                                    onNearEnd = viewModel::loadNextPageIfNeeded,
+                                    onItemClick = ::handleItemClick,
+                                    onItemLongClick = ::handleItemLongClick,
+                                    onItemMenuClick = { viewModel.showItemActions(it) }
+                                )
+                            }
+                            else -> {
+                                ExplorerGridView(
+                                    items = sortedItems,
+                                    selectedPaths = state.selectedPaths,
+                                    progressMap = progressMap,
+                                    readme = state.readme,
+                                    readmeExpanded = readmeExpanded,
+                                    onToggleReadme = { readmeExpanded = !readmeExpanded },
+                                    isLoadingMore = state.isLoadingMore,
+                                    onNearEnd = viewModel::loadNextPageIfNeeded,
+                                    onItemClick = ::handleItemClick,
+                                    onItemLongClick = ::handleItemLongClick,
+                                    onItemMenuClick = { viewModel.showItemActions(it) }
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Horizontal Scrollable Breadcrumb Bar
-            BreadcrumbBar(
-                breadcrumbs = state.breadcrumbs,
-                onBreadcrumbClick = { target -> viewModel.navigateTo(target) }
-            )
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-            PullToRefreshBox(
-                isRefreshing = state.isRefreshing,
-                onRefresh = viewModel::refreshCurrentDirectory,
-                modifier = Modifier.fillMaxSize()
+            // Bottom Floating Stack: Minimized Upload Progress Pill + Auto-Hiding Bottom Bar
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                when {
-                    state.isLoadingInitial && sortedItems.isEmpty() -> {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator()
+                MinimizedUploadFloatingPill(
+                    state = batchUploadState,
+                    onExpand = viewModel::expandUploadPopup,
+                    onDismissOrCancelAll = viewModel::dismissUploadPopup
+                )
+
+                AnimatedVisibility(
+                    visible = state.isMultiSelectMode || (bottomBarVisible && activeServer != null),
+                    enter = slideInVertically(
+                        initialOffsetY = { it },
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    ) + fadeIn(tween(150)),
+                    exit = slideOutVertically(
+                        targetOffsetY = { it + 24 },
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    ) + fadeOut(tween(120))
+                ) {
+                    if (state.isMultiSelectMode) {
+                        Surface(
+                            shape = RoundedCornerShape(22.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, OpenListDesign.hairlineColor),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly
+                            ) {
+                                BatchActionButton(
+                                    icon = Icons.Outlined.Download,
+                                    label = "Download",
+                                    onClick = viewModel::downloadSelectedItems
+                                )
+                                BatchActionButton(
+                                    icon = Icons.AutoMirrored.Outlined.DriveFileMove,
+                                    label = "Move",
+                                    onClick = { viewModel.openBatchFolderPicker(FolderTransferAction.MOVE) }
+                                )
+                                BatchActionButton(
+                                    icon = Icons.Outlined.ContentCopy,
+                                    label = "Copy",
+                                    onClick = { viewModel.openBatchFolderPicker(FolderTransferAction.COPY) }
+                                )
+                                BatchActionButton(
+                                    icon = Icons.Outlined.Delete,
+                                    label = "Delete",
+                                    isDestructive = true,
+                                    onClick = viewModel::promptBatchDelete
+                                )
+                            }
                         }
-                    }
-                    !state.errorMessage.isNullOrBlank() && sortedItems.isEmpty() -> {
-                        EmptyOrErrorView(
-                            title = "Unable to load directory",
-                            subtitle = state.errorMessage.orEmpty(),
-                            actionLabel = "Retry",
-                            onAction = { viewModel.navigateTo(state.currentPath) }
-                        )
-                    }
-                    sortedItems.isEmpty() -> {
-                        EmptyOrErrorView(
-                            title = "This folder is empty",
-                            subtitle = "Pull down to refresh or tap + to upload files.",
-                            actionLabel = "Refresh",
-                            onAction = viewModel::refreshCurrentDirectory
-                        )
-                    }
-                    settings.viewMode == ViewMode.LIST -> {
-                        ExplorerListView(
-                            items = sortedItems,
-                            selectedPaths = state.selectedPaths,
-                            progressMap = progressMap,
-                            readme = state.readme,
-                            readmeExpanded = readmeExpanded,
-                            onToggleReadme = { readmeExpanded = !readmeExpanded },
-                            isLoadingMore = state.isLoadingMore,
-                            onNearEnd = viewModel::loadNextPageIfNeeded,
-                            onItemClick = ::handleItemClick,
-                            onItemLongClick = viewModel::toggleSelection,
-                            onItemMenuClick = { viewModel.showItemActions(it) }
-                        )
-                    }
-                    else -> {
-                        ExplorerGridView(
-                            items = sortedItems,
-                            selectedPaths = state.selectedPaths,
-                            progressMap = progressMap,
-                            readme = state.readme,
-                            readmeExpanded = readmeExpanded,
-                            onToggleReadme = { readmeExpanded = !readmeExpanded },
-                            isLoadingMore = state.isLoadingMore,
-                            onNearEnd = viewModel::loadNextPageIfNeeded,
-                            onItemClick = ::handleItemClick,
-                            onItemLongClick = viewModel::toggleSelection,
-                            onItemMenuClick = { viewModel.showItemActions(it) }
+                    } else {
+                        ExplorerFloatingBottomBar(
+                            activeTransferCount = activeTransferCount,
+                            onNewFolder = { viewModel.showCreateFolder(true) },
+                            onUploadFiles = { uploadPickerLauncher.launch(arrayOf("*/*")) },
+                            onOpenTransfers = onNavigateTransfers,
+                            onOpenSettings = onNavigateSettings
                         )
                     }
                 }
@@ -565,9 +672,14 @@ fun ExplorerScreen(
         }
     }
 
-    // Single-item context bottom sheet
+    // Single-item context bottom sheet with 1.dp hairline styling
     state.actionSheetItem?.let { targetItem ->
-        ModalBottomSheet(onDismissRequest = { viewModel.showItemActions(null) }) {
+        ModalBottomSheet(
+            onDismissRequest = { viewModel.showItemActions(null) },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            tonalElevation = 0.dp,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        ) {
             Column(modifier = Modifier.padding(bottom = 24.dp)) {
                 Row(
                     modifier = Modifier
@@ -575,8 +687,8 @@ fun ExplorerScreen(
                         .padding(horizontal = 20.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FileThumbnailOrIcon(item = targetItem, size = 44.dp)
-                    Spacer(modifier = Modifier.width(12.dp))
+                    FileThumbnailOrIcon(item = targetItem, size = 52.dp, cornerRadius = 12.dp)
+                    Spacer(modifier = Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = targetItem.name,
@@ -591,16 +703,20 @@ fun ExplorerScreen(
                         )
                     }
                 }
-                HorizontalDivider()
+                HorizontalDivider(color = OpenListDesign.hairlineColor)
+
+                val itemColors = ListItemDefaults.colors(containerColor = Color.Transparent)
 
                 if (!targetItem.isDir) {
                     ListItem(
+                        colors = itemColors,
                         headlineContent = { Text("Download to Device") },
                         supportingContent = { Text("Saves to Downloads/OpenList") },
                         leadingContent = { Icon(Icons.Outlined.Download, contentDescription = null) },
                         modifier = Modifier.clickable { viewModel.downloadItems(listOf(targetItem)) }
                     )
                     ListItem(
+                        colors = itemColors,
                         headlineContent = { Text("Open in External App") },
                         leadingContent = { Icon(Icons.Outlined.OpenInNew, contentDescription = null) },
                         modifier = Modifier.clickable { viewModel.openInExternalPlayer(targetItem) }
@@ -608,16 +724,19 @@ fun ExplorerScreen(
                 }
 
                 ListItem(
+                    colors = itemColors,
                     headlineContent = { Text("Direct Link & QR Code") },
                     leadingContent = { Icon(Icons.Outlined.QrCode2, contentDescription = null) },
                     modifier = Modifier.clickable { viewModel.openDirectLinkDialog(targetItem) }
                 )
                 ListItem(
+                    colors = itemColors,
                     headlineContent = { Text("Rename") },
                     leadingContent = { Icon(Icons.Outlined.DriveFileRenameOutline, contentDescription = null) },
                     modifier = Modifier.clickable { viewModel.promptRename(targetItem) }
                 )
                 ListItem(
+                    colors = itemColors,
                     headlineContent = { Text("Move to…") },
                     leadingContent = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null) },
                     modifier = Modifier.clickable {
@@ -625,6 +744,7 @@ fun ExplorerScreen(
                     }
                 )
                 ListItem(
+                    colors = itemColors,
                     headlineContent = { Text("Copy to…") },
                     leadingContent = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
                     modifier = Modifier.clickable {
@@ -632,6 +752,7 @@ fun ExplorerScreen(
                     }
                 )
                 ListItem(
+                    colors = itemColors,
                     headlineContent = {
                         Text("Delete", color = MaterialTheme.colorScheme.error)
                     },
@@ -739,6 +860,126 @@ fun ExplorerScreen(
 }
 
 @Composable
+private fun ExplorerFloatingBottomBar(
+    activeTransferCount: Int,
+    onNewFolder: () -> Unit,
+    onUploadFiles: () -> Unit,
+    onOpenTransfers: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.96f),
+        border = BorderStroke(1.dp, OpenListDesign.hairlineColor),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            BottomBarNavPillItem(
+                icon = Icons.Outlined.Folder,
+                label = "Files",
+                selected = true,
+                onClick = {}
+            )
+
+            BottomBarNavPillItem(
+                icon = Icons.Outlined.SwapVert,
+                label = "Transfers",
+                badgeCount = activeTransferCount,
+                selected = false,
+                onClick = onOpenTransfers
+            )
+
+            BottomBarNavPillItem(
+                icon = Icons.Outlined.CreateNewFolder,
+                label = "Folder",
+                selected = false,
+                onClick = onNewFolder
+            )
+
+            BottomBarNavPillItem(
+                icon = Icons.Outlined.Settings,
+                label = "Settings",
+                selected = false,
+                onClick = onOpenSettings
+            )
+
+            // Primary Electric Cyan Upload Pill Button
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(onClick = onUploadFiles)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CloudUpload,
+                        contentDescription = "Upload files",
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Upload",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BottomBarNavPillItem(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    badgeCount: Int = 0,
+    onClick: () -> Unit
+) {
+    val tint = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    ) {
+        if (badgeCount > 0) {
+            BadgedBox(
+                badge = {
+                    Badge { Text(badgeCount.toString()) }
+                }
+            ) {
+                Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+            }
+        } else {
+            Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+        }
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = tint
+        )
+    }
+}
+
+@Composable
 private fun BreadcrumbBar(
     breadcrumbs: List<BreadcrumbSegment>,
     onBreadcrumbClick: (String) -> Unit
@@ -760,14 +1001,22 @@ private fun BreadcrumbBar(
         itemsIndexed(breadcrumbs, key = { _, seg -> seg.path }) { index, seg ->
             val isLast = index == breadcrumbs.lastIndex
             Surface(
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = if (isLast) {
                     MaterialTheme.colorScheme.primaryContainer
                 } else {
                     MaterialTheme.colorScheme.surfaceContainerLow
                 },
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isLast) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+                    } else {
+                        OpenListDesign.hairlineColor
+                    }
+                ),
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .clickable { onBreadcrumbClick(seg.path) }
             ) {
                 Text(
@@ -788,7 +1037,7 @@ private fun BreadcrumbBar(
                     imageVector = Icons.Outlined.ChevronRight,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }
@@ -823,13 +1072,15 @@ private fun ExplorerListView(
         if (nearEnd) onNearEnd()
     }
 
+    val hairlineColor = OpenListDesign.hairlineColor
+
     LazyColumn(
         state = listState,
-        contentPadding = PaddingValues(bottom = 88.dp),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 148.dp),
         modifier = Modifier.fillMaxSize()
     ) {
         if (readme.isNotBlank()) {
-            item(key = "__readme_header__") {
+            item(key = "__readme_header__", contentType = "readme") {
                 ReadmeHeaderCard(
                     readme = readme,
                     expanded = readmeExpanded,
@@ -851,20 +1102,25 @@ private fun ExplorerListView(
                     .fillMaxWidth()
                     .background(
                         if (isSelected) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
                         } else {
-                            MaterialTheme.colorScheme.background
+                            Color.Transparent
                         }
                     )
                     .combinedClickable(
                         onClick = { onItemClick(item) },
                         onLongClick = { onItemLongClick(item) }
                     )
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box {
-                    FileThumbnailOrIcon(item = item, size = 44.dp)
+                    FileThumbnailOrIcon(
+                        item = item,
+                        size = 52.dp,
+                        cornerRadius = 12.dp,
+                        showHairlineBorder = true
+                    )
                     if (isSelected) {
                         Icon(
                             imageVector = Icons.Filled.CheckCircle,
@@ -872,25 +1128,26 @@ private fun ExplorerListView(
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .size(18.dp)
+                                .size(20.dp)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surface)
+                                .background(MaterialTheme.colorScheme.background)
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(14.dp))
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = item.name,
-                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                        maxLines = 2,
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.height(3.dp))
                     val metaText = if (resumeInfo != null && resumeInfo.positionMs > 3_000L) {
-                        "${item.listSubtitle} · Resume ${resumeInfo.formattedPosition}"
+                        "${item.listSubtitle} • Resume ${resumeInfo.formattedPosition}"
                     } else {
                         item.listSubtitle
                     }
@@ -903,11 +1160,13 @@ private fun ExplorerListView(
                     )
 
                     if (resumeInfo != null && resumeInfo.durationMs > 0L) {
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(modifier = Modifier.height(5.dp))
                         LinearProgressIndicator(
                             progress = { resumeInfo.progressFraction },
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f),
                             modifier = Modifier
-                                .fillMaxWidth(0.55f)
+                                .fillMaxWidth(0.50f)
                                 .height(3.dp)
                                 .clip(RoundedCornerShape(2.dp))
                         )
@@ -923,20 +1182,20 @@ private fun ExplorerListView(
                 }
             }
             HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
-                modifier = Modifier.padding(start = 70.dp)
+                color = hairlineColor,
+                modifier = Modifier.padding(start = 82.dp)
             )
         }
 
         if (isLoadingMore) {
-            item(key = "__loading_more__") {
+            item(key = "__loading_more__", contentType = "loading") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(16.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 2.5.dp)
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
                 }
             }
         }
@@ -971,16 +1230,19 @@ private fun ExplorerGridView(
         if (nearEnd) onNearEnd()
     }
 
+    val hairlineColor = OpenListDesign.hairlineColor
+    val cardShape = remember { RoundedCornerShape(16.dp) }
+
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 152.dp),
+        columns = GridCells.Adaptive(minSize = 156.dp),
         state = gridState,
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 88.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 148.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize()
     ) {
         if (readme.isNotBlank()) {
-            item(key = "__grid_readme__", span = { GridItemSpan(maxLineSpan) }) {
+            item(key = "__grid_readme__", span = { GridItemSpan(maxLineSpan) }, contentType = "readme") {
                 ReadmeHeaderCard(
                     readme = readme,
                     expanded = readmeExpanded,
@@ -997,86 +1259,52 @@ private fun ExplorerGridView(
             val isSelected = item.path in selectedPaths
             val resumeInfo = progressMap[item.path]
 
-            OutlinedCard(
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.outlinedCardColors(
-                    containerColor = if (isSelected) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+            Surface(
+                shape = cardShape,
+                color = if (isSelected) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerLow
+                },
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.primary
                     } else {
-                        MaterialTheme.colorScheme.surfaceContainerLow
+                        hairlineColor
                     }
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(cardShape)
                     .combinedClickable(
                         onClick = { onItemClick(item) },
                         onLongClick = { onItemLongClick(item) }
                     )
             ) {
                 Column {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(1.28f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        FileThumbnailOrIcon(
-                            item = item,
-                            size = 120.dp,
-                            cornerRadius = 0.dp,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        if (isSelected) {
-                            Icon(
-                                imageVector = Icons.Filled.CheckCircle,
-                                contentDescription = "Selected",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(8.dp)
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.surface)
-                            )
-                        }
-                        IconButton(
-                            onClick = { onItemMenuClick(item) },
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.MoreVert,
-                                contentDescription = "More",
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        if (resumeInfo != null && resumeInfo.durationMs > 0L) {
-                            LinearProgressIndicator(
-                                progress = { resumeInfo.progressFraction },
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .height(3.dp)
-                            )
-                        }
-                    }
+                    GridFilePreviewHeader(
+                        item = item,
+                        isSelected = isSelected,
+                        resumeInfo = resumeInfo,
+                        onMenuClick = { onItemMenuClick(item) }
+                    )
 
-                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                         Text(
                             text = item.name,
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            maxLines = 2,
-                            minLines = 2,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = item.formattedSize,
+                            text = item.listSubtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -1084,14 +1312,14 @@ private fun ExplorerGridView(
         }
 
         if (isLoadingMore) {
-            item(key = "__grid_loading__", span = { GridItemSpan(maxLineSpan) }) {
+            item(key = "__grid_loading__", span = { GridItemSpan(maxLineSpan) }, contentType = "loading") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(16.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 2.5.dp)
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
                 }
             }
         }
@@ -1104,8 +1332,10 @@ private fun ReadmeHeaderCard(
     expanded: Boolean,
     onToggle: () -> Unit
 ) {
-    ElevatedCard(
-        shape = RoundedCornerShape(14.dp),
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, OpenListDesign.hairlineColor),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -1137,7 +1367,7 @@ private fun ReadmeHeaderCard(
             AnimatedVisibility(visible = expanded) {
                 Column {
                     Spacer(modifier = Modifier.height(10.dp))
-                    HorizontalDivider()
+                    HorizontalDivider(color = OpenListDesign.hairlineColor)
                     Spacer(modifier = Modifier.height(10.dp))
                     MarkdownContent(markdown = readme)
                 }
@@ -1184,7 +1414,7 @@ private fun SortDropdownMenu(
                 }
             )
         }
-        HorizontalDivider()
+        HorizontalDivider(color = OpenListDesign.hairlineColor)
         DropdownMenuItem(
             text = { Text("Pin Folders on Top") },
             leadingIcon = { Icon(Icons.Outlined.PushPin, contentDescription = null) },
@@ -1220,46 +1450,12 @@ private fun BatchActionButton(
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 6.dp)
     ) {
-        Icon(imageVector = icon, contentDescription = label, tint = color)
+        Icon(imageVector = icon, contentDescription = label, tint = color, modifier = Modifier.size(20.dp))
+        Spacer(modifier = Modifier.height(2.dp))
         Text(text = label, style = MaterialTheme.typography.labelSmall, color = color)
-    }
-}
-
-@Composable
-private fun EmptyOrErrorView(
-    title: String,
-    subtitle: String,
-    actionLabel: String,
-    onAction: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(
-            imageVector = Icons.Outlined.FolderOff,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(56.dp)
-        )
-        Spacer(modifier = Modifier.height(14.dp))
-        Text(text = title, style = MaterialTheme.typography.titleMedium)
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(18.dp))
-        Button(onClick = onAction) {
-            Text(actionLabel)
-        }
     }
 }

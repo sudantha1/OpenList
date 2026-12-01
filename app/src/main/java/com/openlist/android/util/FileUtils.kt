@@ -13,6 +13,7 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
 
 object FileUtils {
 
@@ -30,6 +31,14 @@ object FileUtils {
 
     private val IMAGE_EXTS = setOf(
         "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif", "svg", "ico"
+    )
+
+    /**
+     * Bitmap-decodable image formats eligible for direct /d{urlEncodedFullPath} thumbnail fallback
+     * via Coil (300x300 INEXACT + hardware bitmaps) when the server does not return item.thumb.
+     */
+    private val PREVIEWABLE_IMAGE_EXTS = setOf(
+        "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif"
     )
 
     private val MARKDOWN_EXTS = setOf("md", "markdown", "mdx")
@@ -101,6 +110,26 @@ object FileUtils {
         return result
     }
 
+    fun computeBadgeLabel(name: String, isDir: Boolean, category: FileCategory): String {
+        if (isDir || category == FileCategory.FOLDER) return "DIR"
+        val ext = name.substringAfterLast('.', "").trim().uppercase(Locale.US)
+        if (ext.isNotEmpty() && ext.length <= 5 && ext != name.uppercase(Locale.US)) {
+            return ext
+        }
+        return when (category) {
+            FileCategory.VIDEO -> "VID"
+            FileCategory.AUDIO -> "AUD"
+            FileCategory.IMAGE -> "IMG"
+            FileCategory.PDF -> "PDF"
+            FileCategory.MARKDOWN -> "MD"
+            FileCategory.CODE_TEXT -> "TXT"
+            FileCategory.ARCHIVE -> "ZIP"
+            FileCategory.APK -> "APK"
+            FileCategory.SUBTITLE -> "SUB"
+            else -> "FILE"
+        }
+    }
+
     fun buildFileItem(
         name: String,
         path: String,
@@ -118,13 +147,18 @@ object FileUtils {
     ): FileItem {
         val formattedSize = if (isDir) "Folder" else formatBytes(size)
         val formattedModified = formatTimestamp(modifiedEpochMs)
-        val listSubtitle = if (isDir) formattedModified else "$formattedSize · $formattedModified"
-        val actionSheetSubtitle = if (isDir) {
-            "Folder · $formattedModified"
+        val listSubtitle = if (isDir) {
+            if (formattedModified == "—") "Folder" else "Folder • $formattedModified"
         } else {
-            "$formattedSize · $formattedModified"
+            if (formattedModified == "—") formattedSize else "$formattedSize • $formattedModified"
         }
-        val searchSubtitle = if (isDir) parentPath else "$parentPath · $formattedSize"
+        val actionSheetSubtitle = if (isDir) {
+            "Folder • $formattedModified"
+        } else {
+            "$formattedSize • $formattedModified"
+        }
+        val searchSubtitle = if (isDir) parentPath else "$parentPath • $formattedSize"
+        val badge = computeBadgeLabel(name, isDir, category)
 
         return FileItem(
             name = name,
@@ -140,6 +174,7 @@ object FileUtils {
             rawType = rawType,
             category = category,
             hashInfo = hashInfo,
+            badgeLabel = badge,
             formattedSize = formattedSize,
             formattedModified = formattedModified,
             listSubtitle = listSubtitle,
@@ -168,6 +203,7 @@ object FileUtils {
 
     fun buildDirectUrl(serverUrl: String, filePath: String, sign: String): String {
         val base = serverUrl.trim().trimEnd('/')
+        if (base.isEmpty()) return ""
         val encodedPath = encodeUrlPath(filePath)
         return if (sign.isNotBlank()) {
             val encodedSign = URLEncoder.encode(sign, StandardCharsets.UTF_8.name())
@@ -186,7 +222,35 @@ object FileUtils {
             return trimmed
         }
         val base = serverUrl.trim().trimEnd('/')
+        if (base.isEmpty()) return ""
         return if (trimmed.startsWith("/")) "$base$trimmed" else "$base/$trimmed"
+    }
+
+    /**
+     * Thumbnail resolution policy:
+     * 1. If server-provided [rawThumb] is non-empty, resolve relative/absolute URL against [serverUrl].
+     * 2. Else if file is a previewable raster image (jpg/jpeg/png/webp/gif/bmp/heic/heif), construct
+     *    {baseUrl}/d{urlEncodedFullPath} (including ?sign=... when signed) for downsampled 300x300 Coil loading.
+     * 3. Else (including Videos without server thumbnails), return "" so UI shows clean vector fallback
+     *    without downloading heavy video streams on the device.
+     */
+    fun resolveItemThumbnailUrl(
+        serverUrl: String,
+        fullPath: String,
+        fileName: String,
+        isDir: Boolean,
+        rawThumb: String,
+        sign: String = ""
+    ): String {
+        if (isDir) return ""
+        val explicitThumb = resolveUrl(serverUrl, rawThumb)
+        if (explicitThumb.isNotBlank()) return explicitThumb
+
+        val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
+        if (ext in PREVIEWABLE_IMAGE_EXTS && serverUrl.isNotBlank()) {
+            return buildDirectUrl(serverUrl, fullPath, sign)
+        }
+        return ""
     }
 
     fun classifyFile(name: String, isDir: Boolean, apiType: Int): FileCategory {
@@ -303,8 +367,23 @@ object FileUtils {
     }
 
     fun formatSpeed(bytesPerSec: Long): String {
-        if (bytesPerSec <= 0L) return "0 B/s"
+        if (bytesPerSec <= 0L) return "0 KB/s"
+        if (bytesPerSec < 1024L) return "$bytesPerSec B/s"
         return "${formatBytes(bytesPerSec)}/s"
+    }
+
+    fun formatEta(remainingBytes: Long, speedBytesPerSec: Long): String {
+        if (remainingBytes <= 0L || speedBytesPerSec <= 0L) return ""
+        val totalSeconds = (remainingBytes / speedBytesPerSec).coerceAtLeast(1L)
+        if (totalSeconds > 86_400L) return ">24h left"
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        return when {
+            hours > 0L -> "~${hours}h ${minutes}m left"
+            minutes > 0L -> "~${minutes}m ${seconds}s left"
+            else -> "~${seconds}s left"
+        }
     }
 
     fun formatDurationMs(durationMs: Long): String {
@@ -313,10 +392,15 @@ object FileUtils {
         val minutes = (totalSeconds % 3600L) / 60L
         val seconds = totalSeconds % 60L
         return if (hours > 0L) {
-            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+            String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
         } else {
             String.format(Locale.US, "%02d:%02d", minutes, seconds)
         }
+    }
+
+    fun formatSignedSeekDeltaMs(deltaMs: Long): String {
+        val sign = if (deltaMs >= 0L) "+" else "-"
+        return "$sign${formatDurationMs(abs(deltaMs))}"
     }
 
     fun sortItems(items: List<FileItem>, config: SortConfig): List<FileItem> {

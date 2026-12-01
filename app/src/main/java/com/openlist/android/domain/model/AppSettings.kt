@@ -5,10 +5,10 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 enum class ThemeMode(val label: String) {
+    DARK("Obsidian Dark"),
+    AMOLED("True Black (AMOLED)"),
     SYSTEM("System Default"),
-    LIGHT("Light"),
-    DARK("Dark"),
-    AMOLED("Pure Black (AMOLED)")
+    LIGHT("Minimalist Light")
 }
 
 @Serializable
@@ -21,8 +21,8 @@ enum class VideoPlayerMode(val label: String) {
 @Immutable
 @Serializable
 data class AppSettings(
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val dynamicColor: Boolean = true,
+    val themeMode: ThemeMode = ThemeMode.DARK,
+    val dynamicColor: Boolean = false,
     val viewMode: ViewMode = ViewMode.LIST,
     val sortConfig: SortConfig = SortConfig(),
     val videoPlayerMode: VideoPlayerMode = VideoPlayerMode.BUILT_IN,

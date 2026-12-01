@@ -10,9 +10,11 @@ import com.openlist.android.data.repository.PlaybackRepository
 import com.openlist.android.data.repository.SettingsRepository
 import com.openlist.android.domain.model.FileCategory
 import com.openlist.android.domain.model.FileDetail
+import com.openlist.android.domain.model.FileItem
 import com.openlist.android.domain.model.PlaybackResumeInfo
 import com.openlist.android.util.FileUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,33 +41,48 @@ data class PlayerMediaPayload(
     val externalSubtitles: List<ExternalSubtitleSource>,
     val savedResume: PlaybackResumeInfo?,
     val autoResume: Boolean,
-    val backgroundAudioDefault: Boolean
+    val backgroundAudioDefault: Boolean,
+    val playlistIndex: Int = 0,
+    val playlistCount: Int = 1
 )
 
 @Immutable
 data class VideoPlayerUiState(
     val isLoading: Boolean = true,
     val errorMessage: String? = null,
-    val payload: PlayerMediaPayload? = null
-)
+    val payload: PlayerMediaPayload? = null,
+    val playlist: List<FileItem> = emptyList(),
+    val currentPlaylistIndex: Int = -1
+) {
+    val hasPrevious: Boolean
+        get() = currentPlaylistIndex > 0 && playlist.isNotEmpty()
+
+    val hasNext: Boolean
+        get() = currentPlaylistIndex >= 0 && currentPlaylistIndex < playlist.lastIndex
+}
 
 class VideoPlayerViewModel(
-    private val filePath: String,
+    initialFilePath: String,
     private val authRepository: AuthRepository,
     private val fileRepository: FileRepository,
     private val playbackRepository: PlaybackRepository,
     private val settingsRepository: SettingsRepository
 ) : ViewModel() {
 
+    private var activeFilePath: String = FileUtils.normalizePath(initialFilePath)
+    private var loadJob: Job? = null
+
     private val _uiState = MutableStateFlow(VideoPlayerUiState())
     val uiState: StateFlow<VideoPlayerUiState> = _uiState.asStateFlow()
 
     init {
-        loadMedia()
+        loadMedia(activeFilePath)
     }
 
-    fun loadMedia() {
-        viewModelScope.launch {
+    fun loadMedia(targetPath: String = activeFilePath) {
+        activeFilePath = FileUtils.normalizePath(targetPath)
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             val server = authRepository.activeProfileFlow.value
             if (server == null) {
@@ -75,7 +92,7 @@ class VideoPlayerViewModel(
                 return@launch
             }
 
-            val detailResult = fileRepository.getFileDetail(filePath)
+            val detailResult = fileRepository.getFileDetail(activeFilePath)
             detailResult.fold(
                 onSuccess = { detail ->
                     if (detail.rawUrl.isBlank()) {
@@ -85,18 +102,36 @@ class VideoPlayerViewModel(
                         return@fold
                     }
 
-                    val subtitles = discoverMatchingSubtitles(detail)
-                    val resumeInfo = playbackRepository.getResumeInfo(server.id, detail.item.path)
+                    val parentDir = detail.item.parentPath
+                    val cachedDir = fileRepository.getCachedDirectory(parentDir)
+                    val dirItems = cachedDir?.items ?: fileRepository.listDirectory(
+                        path = parentDir,
+                        page = 1,
+                        perPage = 200
+                    ).getOrNull()?.items.orEmpty()
+
                     val appSettings = settingsRepository.settingsFlow.value
                     val isAudio = detail.item.category == FileCategory.AUDIO
-                    val mimeType = withContext(Dispatchers.Default) {
-                        FileUtils.mimeTypeFor(detail.item.name, detail.item.category)
+                    val targetCategory = if (isAudio) FileCategory.AUDIO else FileCategory.VIDEO
+
+                    val (playlist, resolvedIndex, mimeType) = withContext(Dispatchers.Default) {
+                        val siblings = FileUtils.sortItems(dirItems, appSettings.sortConfig)
+                            .filter { !it.isDir && it.category == targetCategory }
+                            .ifEmpty { listOf(detail.item) }
+                        val idx = siblings.indexOfFirst { it.path == detail.item.path }.coerceAtLeast(0)
+                        val mime = FileUtils.mimeTypeFor(detail.item.name, detail.item.category)
+                        Triple(siblings, idx, mime)
                     }
+
+                    val subtitles = discoverMatchingSubtitles(detail, dirItems)
+                    val resumeInfo = playbackRepository.getResumeInfo(server.id, detail.item.path)
 
                     _uiState.update {
                         it.copy(
                             isLoading = false,
                             errorMessage = null,
+                            playlist = playlist,
+                            currentPlaylistIndex = resolvedIndex,
                             payload = PlayerMediaPayload(
                                 serverId = server.id,
                                 filePath = detail.item.path,
@@ -107,7 +142,9 @@ class VideoPlayerViewModel(
                                 externalSubtitles = subtitles,
                                 savedResume = resumeInfo?.takeIf { r -> r.positionMs >= 5_000L },
                                 autoResume = appSettings.autoResumePlayback,
-                                backgroundAudioDefault = isAudio || appSettings.backgroundAudioEnabled
+                                backgroundAudioDefault = isAudio || appSettings.backgroundAudioEnabled,
+                                playlistIndex = resolvedIndex,
+                                playlistCount = playlist.size
                             )
                         )
                     }
@@ -124,17 +161,37 @@ class VideoPlayerViewModel(
         }
     }
 
-    private suspend fun discoverMatchingSubtitles(detail: FileDetail): List<ExternalSubtitleSource> {
-        val cachedDir = fileRepository.getCachedDirectory(detail.item.parentPath)
+    fun playPrevious(currentPosMs: Long, currentDurationMs: Long) {
+        val state = _uiState.value
+        if (!state.hasPrevious) return
+        savePlaybackPosition(currentPosMs, currentDurationMs)
+        val prevItem = state.playlist[state.currentPlaylistIndex - 1]
+        loadMedia(prevItem.path)
+    }
+
+    fun playNext(currentPosMs: Long, currentDurationMs: Long) {
+        val state = _uiState.value
+        if (!state.hasNext) return
+        savePlaybackPosition(currentPosMs, currentDurationMs)
+        val nextItem = state.playlist[state.currentPlaylistIndex + 1]
+        loadMedia(nextItem.path)
+    }
+
+    private suspend fun discoverMatchingSubtitles(
+        detail: FileDetail,
+        directorySiblings: List<FileItem>
+    ): List<ExternalSubtitleSource> {
         val candidateItems = withContext(Dispatchers.Default) {
             val baseStem = detail.item.name.substringBeforeLast('.', detail.item.name)
             buildList {
                 addAll(detail.related.filter { FileUtils.isSubtitleFile(it.name) })
-                cachedDir?.items?.filter { sib ->
-                    !sib.isDir &&
-                        FileUtils.isSubtitleFile(sib.name) &&
-                        sib.name.startsWith(baseStem, ignoreCase = true)
-                }?.let { addAll(it) }
+                addAll(
+                    directorySiblings.filter { sib ->
+                        !sib.isDir &&
+                            FileUtils.isSubtitleFile(sib.name) &&
+                            sib.name.startsWith(baseStem, ignoreCase = true)
+                    }
+                )
             }.distinctBy { it.path }
         }
 
@@ -189,7 +246,7 @@ class VideoPlayerViewModel(
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 return VideoPlayerViewModel(
-                    filePath = filePath,
+                    initialFilePath = filePath,
                     authRepository = authRepository,
                     fileRepository = fileRepository,
                     playbackRepository = playbackRepository,

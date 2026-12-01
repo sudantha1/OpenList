@@ -1,6 +1,7 @@
 package com.openlist.android.ui.gallery
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.core.content.FileProvider
@@ -28,6 +29,8 @@ import kotlinx.coroutines.withContext
 @Immutable
 data class ImageInfoData(
     val item: FileItem,
+    val resolution: String = "",
+    val directUrl: String = "",
     val provider: String = "",
     val exifEntries: List<Pair<String, String>> = emptyList(),
     val isLoadingExif: Boolean = false
@@ -38,6 +41,7 @@ data class GalleryUiState(
     val images: List<FileItem> = emptyList(),
     val initialIndex: Int = 0,
     val resolvedUrls: Map<String, String> = emptyMap(),
+    val directUrls: Map<String, String> = emptyMap(),
     val isLoadingList: Boolean = true,
     val isSharing: Boolean = false,
     val infoSheet: ImageInfoData? = null
@@ -45,6 +49,7 @@ data class GalleryUiState(
 
 sealed interface GalleryEvent {
     data class ShowMessage(val message: String) : GalleryEvent
+    data class CopyTextToClipboard(val label: String, val text: String) : GalleryEvent
     data class ShareImageUri(val uri: Uri, val mimeType: String, val fileName: String) : GalleryEvent
 }
 
@@ -59,7 +64,7 @@ class GalleryViewModel(
     private val _uiState = MutableStateFlow(GalleryUiState())
     val uiState: StateFlow<GalleryUiState> = _uiState.asStateFlow()
 
-    private val _events = MutableSharedFlow<GalleryEvent>(extraBufferCapacity = 4)
+    private val _events = MutableSharedFlow<GalleryEvent>(extraBufferCapacity = 6)
     val events = _events.asSharedFlow()
 
     private val detailCache = mutableMapOf<String, FileDetail>()
@@ -80,6 +85,7 @@ class GalleryViewModel(
             val sortedImages = withContext(Dispatchers.Default) {
                 FileUtils.sortItems(sourceItems, sortConfig)
                     .filter { it.category == FileCategory.IMAGE }
+                    .distinctBy { it.name }
             }
 
             val finalImages = if (sortedImages.isNotEmpty()) {
@@ -105,7 +111,7 @@ class GalleryViewModel(
                 )
             }
             if (finalImages.isNotEmpty()) {
-                preloadImageUrl(startIdx)
+                preloadAround(startIdx)
             }
         }
     }
@@ -124,14 +130,18 @@ class GalleryViewModel(
 
         viewModelScope.launch {
             val detail = detailCache[target.path] ?: fileRepository.getFileDetail(target.path).getOrNull()
-            val fullUrl = detail?.rawUrl?.ifBlank { fileRepository.buildDirectLinkForItem(target) }
-                ?: fileRepository.buildDirectLinkForItem(target)
+            val fallbackDirect = fileRepository.buildDirectLinkForItem(target)
+            val directLink = detail?.directUrl?.ifBlank { fallbackDirect } ?: fallbackDirect
+            val fullUrl = detail?.rawUrl?.ifBlank { directLink } ?: directLink
             if (detail != null) {
                 detailCache[target.path] = detail
             }
             if (fullUrl.isNotBlank()) {
                 _uiState.update { cur ->
-                    cur.copy(resolvedUrls = cur.resolvedUrls + (target.path to fullUrl))
+                    cur.copy(
+                        resolvedUrls = cur.resolvedUrls + (target.path to fullUrl),
+                        directUrls = cur.directUrls + (target.path to directLink)
+                    )
                 }
             }
         }
@@ -142,6 +152,25 @@ class GalleryViewModel(
             val pwd = fileRepository.getSessionPassword(directoryPath)
             transferManager.enqueueDownloads(listOf(item), folderPassword = pwd)
             _events.tryEmit(GalleryEvent.ShowMessage("Saving '${item.name}' to Downloads/OpenList"))
+        }
+    }
+
+    fun copyDirectLink(item: FileItem) {
+        viewModelScope.launch {
+            val knownDirect = _uiState.value.directUrls[item.path]
+                ?: detailCache[item.path]?.directUrl
+                ?: fileRepository.getFileDetail(item.path).getOrNull()?.also {
+                    detailCache[item.path] = it
+                }?.directUrl
+            val finalLink = knownDirect?.ifBlank { fileRepository.buildDirectLinkForItem(item) }
+                ?: fileRepository.buildDirectLinkForItem(item)
+
+            if (finalLink.isNotBlank()) {
+                _events.tryEmit(GalleryEvent.CopyTextToClipboard(item.name, finalLink))
+                _events.tryEmit(GalleryEvent.ShowMessage("Direct link copied to clipboard"))
+            } else {
+                _events.tryEmit(GalleryEvent.ShowMessage("Unable to build direct link"))
+            }
         }
     }
 
@@ -170,27 +199,32 @@ class GalleryViewModel(
 
     fun openExifInfo(item: FileItem) {
         val cachedDetail = detailCache[item.path]
+        val directUrl = _uiState.value.directUrls[item.path]
+            ?: cachedDetail?.directUrl
+            ?: fileRepository.buildDirectLinkForItem(item)
         _uiState.update {
             it.copy(
                 infoSheet = ImageInfoData(
                     item = item,
+                    directUrl = directUrl,
                     provider = cachedDetail?.provider.orEmpty(),
                     isLoadingExif = true
                 )
             )
         }
         viewModelScope.launch {
-            val exifPairs = withContext(Dispatchers.IO) {
+            val (resolutionText, exifPairs) = withContext(Dispatchers.IO) {
                 val downloaded = fileRepository.downloadToTempCache(item.path, cacheSubDir = "exif_inspect")
-                    .getOrNull() ?: return@withContext emptyList()
+                    .getOrNull() ?: return@withContext "" to emptyList()
                 detailCache[item.path] = downloaded.second
-                extractExifAttributes(downloaded.first.absolutePath)
+                extractResolutionAndExif(downloaded.first.absolutePath)
             }
             _uiState.update { cur ->
                 val currentSheet = cur.infoSheet ?: return@update cur
                 if (currentSheet.item.path != item.path) return@update cur
                 cur.copy(
                     infoSheet = currentSheet.copy(
+                        resolution = resolutionText,
                         provider = detailCache[item.path]?.provider ?: currentSheet.provider,
                         exifEntries = exifPairs,
                         isLoadingExif = false
@@ -204,42 +238,54 @@ class GalleryViewModel(
         _uiState.update { it.copy(infoSheet = null) }
     }
 
-    private fun extractExifAttributes(filePath: String): List<Pair<String, String>> {
-        return try {
-            val exif = ExifInterface(filePath)
-            buildList {
-                val width = exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0)
-                val height = exif.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH, 0)
-                if (width > 0 && height > 0) {
-                    add("Dimensions" to "$width × $height px")
-                }
-                val make = exif.getAttribute(ExifInterface.TAG_MAKE)?.trim().orEmpty()
-                val model = exif.getAttribute(ExifInterface.TAG_MODEL)?.trim().orEmpty()
-                if (make.isNotEmpty() || model.isNotEmpty()) {
-                    add("Camera" to "$make $model".trim())
-                }
-                exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)?.takeIf { it.isNotBlank() }?.let {
-                    add("Captured" to it)
-                }
-                exif.getAttribute(ExifInterface.TAG_F_NUMBER)?.takeIf { it.isNotBlank() }?.let {
-                    add("Aperture" to "f/$it")
-                }
-                exif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME)?.takeIf { it.isNotBlank() }?.let {
-                    add("Exposure" to "${it}s")
-                }
-                exif.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY)?.takeIf { it.isNotBlank() }?.let {
-                    add("ISO" to it)
-                }
-                exif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH)?.takeIf { it.isNotBlank() }?.let {
-                    add("Focal Length" to "$it mm")
-                }
-                exif.getAttribute(ExifInterface.TAG_COLOR_SPACE)?.takeIf { it.isNotBlank() }?.let {
-                    add("Color Space" to if (it == "1") "sRGB" else it)
+    private fun extractResolutionAndExif(localPath: String): Pair<String, List<Pair<String, String>>> {
+        var width = 0
+        var height = 0
+        val entries = mutableListOf<Pair<String, String>>()
+
+        runCatching {
+            val exif = ExifInterface(localPath)
+            width = exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0)
+            height = exif.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH, 0)
+
+            val make = exif.getAttribute(ExifInterface.TAG_MAKE)?.trim().orEmpty()
+            val model = exif.getAttribute(ExifInterface.TAG_MODEL)?.trim().orEmpty()
+            if (make.isNotEmpty() || model.isNotEmpty()) {
+                entries.add("Camera" to "$make $model".trim())
+            }
+            exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)?.takeIf { it.isNotBlank() }?.let {
+                entries.add("Captured" to it)
+            }
+            exif.getAttribute(ExifInterface.TAG_F_NUMBER)?.takeIf { it.isNotBlank() }?.let {
+                entries.add("Aperture" to "f/$it")
+            }
+            exif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME)?.takeIf { it.isNotBlank() }?.let {
+                entries.add("Exposure" to "${it}s")
+            }
+            exif.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY)?.takeIf { it.isNotBlank() }?.let {
+                entries.add("ISO" to it)
+            }
+            exif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH)?.takeIf { it.isNotBlank() }?.let {
+                entries.add("Focal Length" to "$it mm")
+            }
+            exif.getAttribute(ExifInterface.TAG_COLOR_SPACE)?.takeIf { it.isNotBlank() }?.let {
+                entries.add("Color Space" to if (it == "1") "sRGB" else it)
+            }
+        }
+
+        if (width <= 0 || height <= 0) {
+            runCatching {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(localPath, opts)
+                if (opts.outWidth > 0 && opts.outHeight > 0) {
+                    width = opts.outWidth
+                    height = opts.outHeight
                 }
             }
-        } catch (_: Exception) {
-            emptyList()
         }
+
+        val resolution = if (width > 0 && height > 0) "$width × $height px" else "Unknown"
+        return resolution to entries
     }
 
     companion object {
