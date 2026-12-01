@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -74,7 +75,15 @@ class TransferManager(
 
     val transfersFlow: StateFlow<List<TransferTask>> = transferDao.observeAllTransfers()
         .map { entities -> entities.map { it.toDomain() } }
-        .stateIn(scope, SharingStarted.Eagerly, emptyList())
+        .flowOn(Dispatchers.Default)
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val activeTransferCountFlow: StateFlow<Int> = transfersFlow
+        .map { tasks ->
+            tasks.count { it.status == TransferStatus.RUNNING || it.status == TransferStatus.QUEUED }
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000), 0)
 
     val activeSummaryFlow: Flow<ActiveTransferSummary> = transfersFlow.map { tasks ->
         val active = tasks.filter {
@@ -100,7 +109,7 @@ class TransferManager(
                 isUpload = primary.type == TransferType.UPLOAD
             )
         }
-    }
+    }.flowOn(Dispatchers.Default)
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -629,22 +638,46 @@ class TransferManager(
         )
     }
 
-    private fun TransferTaskEntity.toDomain(): TransferTask = TransferTask(
-        id = id,
-        serverId = serverId,
-        type = runCatching { TransferType.valueOf(type) }.getOrDefault(TransferType.DOWNLOAD),
-        fileName = fileName,
-        remotePath = remotePath,
-        localUriOrPath = localUriOrPath,
-        savedUri = savedUri,
-        mimeType = mimeType,
-        totalBytes = totalBytes,
-        transferredBytes = transferredBytes,
-        speedBytesPerSec = speedBytesPerSec,
-        status = runCatching { TransferStatus.valueOf(status) }.getOrDefault(TransferStatus.FAILED),
-        errorMessage = errorMessage,
-        folderPassword = folderPassword,
-        createdAt = createdAt,
-        updatedAt = updatedAt
-    )
+    private fun TransferTaskEntity.toDomain(): TransferTask {
+        val parsedStatus = runCatching { TransferStatus.valueOf(status) }.getOrDefault(TransferStatus.FAILED)
+        val parsedType = runCatching { TransferType.valueOf(type) }.getOrDefault(TransferType.DOWNLOAD)
+        val fraction = if (totalBytes > 0L) {
+            (transferredBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+        } else {
+            if (parsedStatus == TransferStatus.COMPLETED) 1f else 0f
+        }
+        val percent = (fraction * 100f).toInt().coerceIn(0, 100)
+        val progressText = buildString {
+            append(FileUtils.formatBytes(transferredBytes))
+            if (totalBytes > 0L) {
+                append(" / ")
+                append(FileUtils.formatBytes(totalBytes))
+                append(" ($percent%)")
+            }
+            if (parsedStatus == TransferStatus.RUNNING && speedBytesPerSec > 0L) {
+                append(" · ")
+                append(FileUtils.formatSpeed(speedBytesPerSec))
+            }
+        }
+
+        return TransferTask(
+            id = id,
+            serverId = serverId,
+            type = parsedType,
+            fileName = fileName,
+            remotePath = remotePath,
+            localUriOrPath = localUriOrPath,
+            savedUri = savedUri,
+            mimeType = mimeType,
+            totalBytes = totalBytes,
+            transferredBytes = transferredBytes,
+            speedBytesPerSec = speedBytesPerSec,
+            status = parsedStatus,
+            errorMessage = errorMessage,
+            folderPassword = folderPassword,
+            createdAt = createdAt,
+            updatedAt = updatedAt,
+            formattedProgressText = progressText
+        )
+    }
 }

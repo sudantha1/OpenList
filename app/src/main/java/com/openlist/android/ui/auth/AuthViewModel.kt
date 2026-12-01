@@ -1,5 +1,6 @@
 package com.openlist.android.ui.auth
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -18,6 +19,7 @@ enum class AuthMode(val title: String) {
     GUEST("Guest Mode")
 }
 
+@Immutable
 data class AuthUiState(
     val editingProfileId: String? = null,
     val profileName: String = "",

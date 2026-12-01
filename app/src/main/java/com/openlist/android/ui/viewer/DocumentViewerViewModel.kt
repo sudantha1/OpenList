@@ -1,24 +1,37 @@
 package com.openlist.android.ui.viewer
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.openlist.android.data.repository.FileRepository
 import com.openlist.android.domain.model.FileItem
 import com.openlist.android.service.TransferManager
+import com.openlist.android.util.FileUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 
+@Immutable
+data class DocumentLine(
+    val name: String,
+    val numberLabel: String,
+    val text: String
+)
+
+@Immutable
 data class DocumentViewerUiState(
     val fileName: String = "",
     val filePath: String = "",
     val rawContent: String = "",
     val formattedJsonContent: String? = null,
+    val lines: List<DocumentLine> = emptyList(),
     val isMarkdownFile: Boolean = false,
     val isJsonFile: Boolean = false,
     val renderMarkdown: Boolean = false,
@@ -28,6 +41,7 @@ data class DocumentViewerUiState(
     val fontSizeSp: Int = 13,
     val isTruncated: Boolean = false,
     val totalBytes: Long = 0L,
+    val formattedTotalBytes: String = "",
     val isLoading: Boolean = true,
     val errorMessage: String? = null
 ) {
@@ -78,21 +92,34 @@ class DocumentViewerViewModel(
 
             fileRepository.fetchTextPreview(filePath).fold(
                 onSuccess = { preview ->
-                    val formattedJson = if (isJson) {
-                        runCatching {
-                            val elem = prettyJson.parseToJsonElement(preview.content)
-                            prettyJson.encodeToString(JsonElement.serializer(), elem)
-                        }.getOrNull()
-                    } else {
-                        null
+                    val (formattedJson, builtLines, formattedSize) = withContext(Dispatchers.Default) {
+                        val jsonStr = if (isJson) {
+                            runCatching {
+                                val elem = prettyJson.parseToJsonElement(preview.content)
+                                prettyJson.encodeToString(JsonElement.serializer(), elem)
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
+                        val activeText = jsonStr ?: preview.content
+                        val lineItems = buildDocumentLines(activeText)
+                        val sizeText = if (preview.totalBytes > 0L) {
+                            FileUtils.formatBytes(preview.totalBytes) +
+                                if (preview.isTruncated) " (First 512 KB preview)" else ""
+                        } else {
+                            ""
+                        }
+                        Triple(jsonStr, lineItems, sizeText)
                     }
                     _uiState.update {
                         it.copy(
                             rawContent = preview.content,
                             formattedJsonContent = formattedJson,
+                            lines = builtLines,
                             prettyPrintJson = formattedJson != null,
                             isTruncated = preview.isTruncated,
                             totalBytes = preview.totalBytes,
+                            formattedTotalBytes = formattedSize,
                             isLoading = false,
                             errorMessage = null
                         )
@@ -115,7 +142,21 @@ class DocumentViewerViewModel(
     }
 
     fun togglePrettyJson() {
-        _uiState.update { it.copy(prettyPrintJson = !it.prettyPrintJson) }
+        viewModelScope.launch {
+            val current = _uiState.value
+            val nextPretty = !current.prettyPrintJson
+            val targetText = if (current.isJsonFile && nextPretty && current.formattedJsonContent != null) {
+                current.formattedJsonContent
+            } else {
+                current.rawContent
+            }
+            val nextLines = withContext(Dispatchers.Default) {
+                buildDocumentLines(targetText)
+            }
+            _uiState.update {
+                it.copy(prettyPrintJson = nextPretty, lines = nextLines)
+            }
+        }
     }
 
     fun toggleWordWrap() {
@@ -137,6 +178,19 @@ class DocumentViewerViewModel(
             val pwd = fileRepository.getSessionPassword(item.parentPath)
             transferManager.enqueueDownloads(listOf(item), folderPassword = pwd)
             onQueued()
+        }
+    }
+
+    private fun buildDocumentLines(text: String): List<DocumentLine> {
+        val rawLines = text.replace("\r\n", "\n").lines()
+        val digits = rawLines.size.toString().length.coerceAtLeast(2)
+        return rawLines.mapIndexed { idx, line ->
+            val num = idx + 1
+            DocumentLine(
+                name = "line_$num",
+                numberLabel = num.toString().padStart(digits, ' '),
+                text = line.ifEmpty { " " }
+            )
         }
     }
 

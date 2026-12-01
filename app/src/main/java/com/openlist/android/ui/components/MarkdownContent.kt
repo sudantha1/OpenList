@@ -24,7 +24,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -34,13 +35,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openlist.android.util.MarkdownBlock
 import com.openlist.android.util.MarkdownParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun MarkdownContent(
     markdown: String,
     modifier: Modifier = Modifier
 ) {
-    val blocks = remember(markdown) { MarkdownParser.parseBlocks(markdown) }
+    val blocks by produceState(initialValue = emptyList(), key1 = markdown) {
+        value = withContext(Dispatchers.Default) {
+            MarkdownParser.parseBlocks(markdown)
+        }
+    }
     val codeBg = MaterialTheme.colorScheme.surfaceVariant
     val linkColor = MaterialTheme.colorScheme.primary
     val onSurface = MaterialTheme.colorScheme.onSurface

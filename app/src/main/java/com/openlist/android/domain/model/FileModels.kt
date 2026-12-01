@@ -1,5 +1,6 @@
 package com.openlist.android.domain.model
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 enum class FileCategory {
@@ -30,6 +31,7 @@ enum class ViewMode {
     GRID
 }
 
+@Immutable
 @Serializable
 data class SortConfig(
     val field: SortField = SortField.NAME,
@@ -43,6 +45,13 @@ enum class SearchScope(val apiValue: Int, val label: String) {
     FILES(2, "Files")
 }
 
+@Immutable
+data class BreadcrumbSegment(
+    val label: String,
+    val path: String
+)
+
+@Immutable
 data class FileItem(
     val name: String,
     val path: String,
@@ -56,12 +65,18 @@ data class FileItem(
     val thumb: String = "",
     val rawType: Int = 0,
     val category: FileCategory,
-    val hashInfo: String = ""
+    val hashInfo: String = "",
+    val formattedSize: String = "",
+    val formattedModified: String = "—",
+    val listSubtitle: String = "—",
+    val actionSheetSubtitle: String = "—",
+    val searchSubtitle: String = ""
 ) {
     val extension: String
         get() = if (isDir) "" else name.substringAfterLast('.', "").lowercase()
 }
 
+@Immutable
 data class FileDetail(
     val item: FileItem,
     val rawUrl: String,
@@ -72,6 +87,7 @@ data class FileDetail(
     val related: List<FileItem> = emptyList()
 )
 
+@Immutable
 data class DirectoryListing(
     val path: String,
     val items: List<FileItem>,
@@ -88,11 +104,14 @@ data class DirectoryListing(
         get() = items.size < total
 }
 
+@Immutable
 data class PlaybackResumeInfo(
     val serverId: String,
     val filePath: String,
     val fileName: String,
     val positionMs: Long,
     val durationMs: Long,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val formattedPosition: String = "00:00",
+    val progressFraction: Float = 0f
 )

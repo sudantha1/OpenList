@@ -66,7 +66,6 @@ import com.openlist.android.domain.model.OfflineTask
 import com.openlist.android.domain.model.TransferStatus
 import com.openlist.android.domain.model.TransferTask
 import com.openlist.android.domain.model.TransferType
-import com.openlist.android.util.FileUtils
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -75,7 +74,8 @@ fun TransfersScreen(
     viewModel: TransfersViewModel,
     onOpenDrawer: () -> Unit
 ) {
-    val localTransfers by viewModel.localTransfers.collectAsStateWithLifecycle()
+    val localState by viewModel.localTransfersState.collectAsStateWithLifecycle()
+    val localTransfers = localState.tasks
     val offlineState by viewModel.offlineState.collectAsStateWithLifecycle()
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -99,10 +99,7 @@ fun TransfersScreen(
                 },
                 title = { Text("Transfers & Tasks") },
                 actions = {
-                    if (selectedTab == 0 && localTransfers.any {
-                            it.status == TransferStatus.COMPLETED || it.status == TransferStatus.CANCELED
-                        }
-                    ) {
+                    if (selectedTab == 0 && localState.hasClearableTasks) {
                         IconButton(onClick = viewModel::clearCompleted) {
                             Icon(
                                 Icons.Outlined.CleaningServices,
@@ -128,10 +125,13 @@ fun TransfersScreen(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
                     text = {
-                        val activeCount = localTransfers.count {
-                            it.status == TransferStatus.RUNNING || it.status == TransferStatus.QUEUED
-                        }
-                        Text(if (activeCount > 0) "Device ($activeCount)" else "Device Transfers")
+                        Text(
+                            if (localState.activeCount > 0) {
+                                "Device (${localState.activeCount})"
+                            } else {
+                                "Device Transfers"
+                            }
+                        )
                     }
                 )
                 Tab(
@@ -153,7 +153,7 @@ fun TransfersScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(localTransfers, key = { it.id }) { task ->
+                        items(localTransfers, key = { it.name }) { task ->
                             TransferTaskCard(
                                 task = task,
                                 onPause = { viewModel.pauseTransfer(task.id) },
@@ -219,7 +219,7 @@ fun TransfersScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(offlineState.tasks, key = { it.id }) { task ->
+                            items(offlineState.tasks, key = { it.id.ifBlank { it.name } }) { task ->
                                 OfflineTaskCard(task = task)
                             }
                         }
@@ -296,20 +296,8 @@ private fun TransferTaskCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                val progressText = buildString {
-                    append(FileUtils.formatBytes(task.transferredBytes))
-                    if (task.totalBytes > 0L) {
-                        append(" / ")
-                        append(FileUtils.formatBytes(task.totalBytes))
-                        append(" (${task.progressPercent}%)")
-                    }
-                    if (task.status == TransferStatus.RUNNING && task.speedBytesPerSec > 0L) {
-                        append(" · ")
-                        append(FileUtils.formatSpeed(task.speedBytesPerSec))
-                    }
-                }
                 Text(
-                    text = progressText,
+                    text = task.formattedProgressText,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
@@ -450,16 +438,16 @@ private fun OfflineTaskCard(task: OfflineTask) {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = task.statusText.ifBlank { "${"%.1f".format(task.progress)}%" },
+                    text = task.formattedStatusText,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                if (task.totalBytes > 0L) {
+                if (task.formattedTotalBytes.isNotBlank()) {
                     Text(
-                        text = FileUtils.formatBytes(task.totalBytes),
+                        text = task.formattedTotalBytes,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

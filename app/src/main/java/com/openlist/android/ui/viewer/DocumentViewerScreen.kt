@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -57,7 +57,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.openlist.android.ui.components.MarkdownContent
-import com.openlist.android.util.FileUtils
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -88,10 +87,9 @@ fun DocumentViewerScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (state.totalBytes > 0L) {
+                        if (state.formattedTotalBytes.isNotBlank()) {
                             Text(
-                                text = FileUtils.formatBytes(state.totalBytes) +
-                                    if (state.isTruncated) " (First 512 KB preview)" else "",
+                                text = state.formattedTotalBytes,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -218,11 +216,6 @@ fun DocumentViewerScreen(
                 }
             }
             else -> {
-                val lines = remember(state.displayedText) {
-                    state.displayedText.replace("\r\n", "\n").lines()
-                }
-                val lineDigits = lines.size.toString().length.coerceAtLeast(2)
-
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -255,11 +248,11 @@ fun DocumentViewerScreen(
                                 contentPadding = PaddingValues(vertical = 10.dp, horizontal = 12.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                itemsIndexed(lines) { index, line ->
+                                items(state.lines, key = { it.name }) { lineItem ->
                                     Row(verticalAlignment = Alignment.Top) {
                                         if (state.showLineNumbers) {
                                             Text(
-                                                text = (index + 1).toString().padStart(lineDigits, ' '),
+                                                text = lineItem.numberLabel,
                                                 fontFamily = FontFamily.Monospace,
                                                 fontSize = state.fontSizeSp.sp,
                                                 lineHeight = (state.fontSizeSp + 5).sp,
@@ -269,7 +262,7 @@ fun DocumentViewerScreen(
                                             Spacer(modifier = Modifier.width(12.dp))
                                         }
                                         Text(
-                                            text = line.ifEmpty { " " },
+                                            text = lineItem.text,
                                             fontFamily = FontFamily.Monospace,
                                             fontSize = state.fontSizeSp.sp,
                                             lineHeight = (state.fontSizeSp + 5).sp,

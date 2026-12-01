@@ -4,6 +4,7 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import coil.Coil
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.GifDecoder
@@ -18,15 +19,9 @@ class OpenListApp : Application(), ImageLoaderFactory {
     lateinit var container: AppContainer
         private set
 
-    override fun onCreate() {
-        super.onCreate()
-        container = AppContainer(this)
-        createNotificationChannels()
-    }
-
-    override fun newImageLoader(): ImageLoader {
-        return ImageLoader.Builder(this)
-            .okHttpClient { container.streamingOkHttpClient }
+    val singletonImageLoader: ImageLoader by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        ImageLoader.Builder(this)
+            .okHttpClient { container.coilOkHttpClient }
             .components {
                 if (Build.VERSION.SDK_INT >= 28) {
                     add(ImageDecoderDecoder.Factory())
@@ -37,19 +32,30 @@ class OpenListApp : Application(), ImageLoaderFactory {
             }
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.18)
+                    .maxSizePercent(MEMORY_CACHE_PERCENT)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
-                    .directory(cacheDir.resolve("coil_image_cache"))
-                    .maxSizeBytes(200L * 1024L * 1024L)
+                    .directory(cacheDir.resolve(DISK_CACHE_DIR))
+                    .maxSizeBytes(DISK_CACHE_SIZE_BYTES)
                     .build()
             }
-            .crossfade(true)
+            .allowHardware(true)
+            .allowRgb565(true)
+            .crossfade(120)
             .respectCacheHeaders(false)
             .build()
     }
+
+    override fun onCreate() {
+        super.onCreate()
+        container = AppContainer(this)
+        Coil.setImageLoader(this)
+        createNotificationChannels()
+    }
+
+    override fun newImageLoader(): ImageLoader = singletonImageLoader
 
     private fun createNotificationChannels() {
         val manager = getSystemService(NotificationManager::class.java) ?: return
@@ -66,5 +72,8 @@ class OpenListApp : Application(), ImageLoaderFactory {
 
     companion object {
         const val CHANNEL_TRANSFERS = "openlist_transfers_channel"
+        private const val DISK_CACHE_DIR = "coil_image_cache"
+        private const val DISK_CACHE_SIZE_BYTES = 150L * 1024L * 1024L
+        private const val MEMORY_CACHE_PERCENT = 0.15
     }
 }

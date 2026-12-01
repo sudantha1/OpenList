@@ -72,8 +72,9 @@ import androidx.compose.ui.unit.dp
 import com.openlist.android.domain.model.FileItem
 import com.openlist.android.domain.model.SearchScope
 import com.openlist.android.ui.components.FileThumbnailOrIcon
-import com.openlist.android.util.FileUtils
 import com.openlist.android.util.QrCodeGenerator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun FolderPasswordDialog(
@@ -302,7 +303,7 @@ fun FolderPickerDialog(
                         if (state.currentBrowsePath != "/") {
                             IconButton(
                                 onClick = {
-                                    onNavigate(FileUtils.parentPathOf(state.currentBrowsePath))
+                                    onNavigate(state.parentBrowsePath)
                                 },
                                 modifier = Modifier.size(28.dp)
                             ) {
@@ -354,7 +355,7 @@ fun FolderPickerDialog(
                                 .fillMaxWidth()
                                 .heightIn(min = 120.dp, max = 260.dp)
                         ) {
-                            items(state.directories, key = { it.path }) { folder ->
+                            items(state.directories, key = { it.name }) { folder ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -410,7 +411,9 @@ fun DirectLinkQrDialog(
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(activeLink) {
-        qrBitmap = QrCodeGenerator.generate(activeLink, sizePx = 560)
+        qrBitmap = withContext(Dispatchers.Default) {
+            QrCodeGenerator.generate(activeLink, sizePx = 560)
+        }
     }
 
     AlertDialog(
@@ -678,7 +681,10 @@ fun SearchBottomSheet(
                             .fillMaxWidth()
                             .heightIn(max = 380.dp)
                     ) {
-                        items(state.results, key = { it.path }) { item ->
+                        items(
+                            items = state.results,
+                            key = { if (state.globalSearch) it.path else it.name }
+                        ) { item ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -696,7 +702,7 @@ fun SearchBottomSheet(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = item.parentPath + if (!item.isDir) " · ${FileUtils.formatBytes(item.size)}" else "",
+                                        text = item.searchSubtitle,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,

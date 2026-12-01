@@ -40,6 +40,13 @@ data class TextPreviewContent(
     val totalBytes: Long
 )
 
+private data class Quadruple<A, B, C, D>(
+    val first: A,
+    val second: B,
+    val third: C,
+    val fourth: D
+)
+
 class FileRepository(
     private val context: Context,
     private val apiService: OpenListApiService,
@@ -68,7 +75,9 @@ class FileRepository(
         val normPath = FileUtils.normalizePath(path)
         val meta = directoryCacheDao.getDirectoryMeta(server.id, normPath) ?: return@withContext null
         val cachedEntities = directoryCacheDao.getCachedFiles(server.id, normPath)
-        val items = cachedEntities.map { it.toDomain() }
+        val items = withContext(Dispatchers.Default) {
+            cachedEntities.map { it.toDomain() }
+        }
         DirectoryListing(
             path = normPath,
             items = items,
@@ -119,8 +128,10 @@ class FileRepository(
                 folderPasswordStore.putPassword(server.id, normPath, explicitPassword)
             }
 
-            val mappedItems = data.content.orEmpty().map { dto ->
-                dto.toDomain(parentPath = normPath, serverUrl = server.normalizedServerUrl)
+            val mappedItems = withContext(Dispatchers.Default) {
+                data.content.orEmpty().map { dto ->
+                    dto.toDomain(parentPath = normPath, serverUrl = server.normalizedServerUrl)
+                }
             }
 
             val now = System.currentTimeMillis()
@@ -189,29 +200,30 @@ class FileRepository(
             val parentPath = FileUtils.parentPathOf(normPath)
             val itemName = data.name.ifBlank { normPath.substringAfterLast('/') }
             val resolvedThumb = FileUtils.resolveUrl(server.normalizedServerUrl, data.thumb)
-            val modifiedMs = FileUtils.parseIsoTimestampMs(data.modified)
-            val item = FileItem(
-                name = itemName,
-                path = normPath,
-                parentPath = parentPath,
-                size = data.size,
-                isDir = data.isDir,
-                modifiedEpochMs = modifiedMs,
-                modifiedRaw = data.modified,
-                createdRaw = data.created,
-                sign = data.sign,
-                thumb = resolvedThumb,
-                rawType = data.type,
-                category = FileUtils.classifyFile(itemName, data.isDir, data.type),
-                hashInfo = data.hashinfo
-            )
-
-            val directUrl = FileUtils.buildDirectUrl(server.normalizedServerUrl, normPath, data.sign)
-            val resolvedRawUrl = FileUtils.resolveUrl(server.normalizedServerUrl, data.rawUrl)
-                .ifBlank { if (!data.isDir) directUrl else "" }
-
-            val relatedItems = data.related.orEmpty().map { rel ->
-                rel.toDomain(parentPath = parentPath, serverUrl = server.normalizedServerUrl)
+            val (item, directUrl, resolvedRawUrl, relatedItems) = withContext(Dispatchers.Default) {
+                val modifiedMs = FileUtils.parseIsoTimestampMs(data.modified)
+                val builtItem = FileUtils.buildFileItem(
+                    name = itemName,
+                    path = normPath,
+                    parentPath = parentPath,
+                    size = data.size,
+                    isDir = data.isDir,
+                    modifiedEpochMs = modifiedMs,
+                    modifiedRaw = data.modified,
+                    createdRaw = data.created,
+                    sign = data.sign,
+                    thumb = resolvedThumb,
+                    rawType = data.type,
+                    category = FileUtils.classifyFile(itemName, data.isDir, data.type),
+                    hashInfo = data.hashinfo
+                )
+                val direct = FileUtils.buildDirectUrl(server.normalizedServerUrl, normPath, data.sign)
+                val resolvedRaw = FileUtils.resolveUrl(server.normalizedServerUrl, data.rawUrl)
+                    .ifBlank { if (!data.isDir) direct else "" }
+                val related = data.related.orEmpty().map { rel ->
+                    rel.toDomain(parentPath = parentPath, serverUrl = server.normalizedServerUrl)
+                }
+                Quadruple(builtItem, direct, resolvedRaw, related)
             }
 
             FileDetail(
@@ -241,24 +253,28 @@ class FileRepository(
                 FsDirsRequest(path = normPath, password = password, forceRoot = false)
             )
             if (response.code == 200) {
-                response.data.orEmpty().map { dirDto ->
-                    val fullPath = FileUtils.joinPath(normPath, dirDto.name)
-                    val modMs = FileUtils.parseIsoTimestampMs(dirDto.modified)
-                    FileItem(
-                        name = dirDto.name,
-                        path = fullPath,
-                        parentPath = normPath,
-                        size = 0L,
-                        isDir = true,
-                        modifiedEpochMs = modMs,
-                        modifiedRaw = dirDto.modified,
-                        category = com.openlist.android.domain.model.FileCategory.FOLDER,
-                        rawType = 1
-                    )
-                }.sortedBy { it.name.lowercase() }
+                withContext(Dispatchers.Default) {
+                    response.data.orEmpty().map { dirDto ->
+                        val fullPath = FileUtils.joinPath(normPath, dirDto.name)
+                        val modMs = FileUtils.parseIsoTimestampMs(dirDto.modified)
+                        FileUtils.buildFileItem(
+                            name = dirDto.name,
+                            path = fullPath,
+                            parentPath = normPath,
+                            size = 0L,
+                            isDir = true,
+                            modifiedEpochMs = modMs,
+                            modifiedRaw = dirDto.modified,
+                            category = com.openlist.android.domain.model.FileCategory.FOLDER,
+                            rawType = 1
+                        )
+                    }.distinctBy { it.name }.sortedBy { it.name.lowercase() }
+                }
             } else {
                 val fallback = listDirectory(normPath, page = 1, perPage = 200).getOrThrow()
-                fallback.items.filter { it.isDir }.sortedBy { it.name.lowercase() }
+                withContext(Dispatchers.Default) {
+                    fallback.items.filter { it.isDir }.distinctBy { it.name }.sortedBy { it.name.lowercase() }
+                }
             }
         }
     }
@@ -295,20 +311,22 @@ class FileRepository(
 
             checkApiCode(response.code, response.message, normParent)
             val data = response.data
-            val items = data?.content.orEmpty().map { node ->
-                val nodeParent = FileUtils.normalizePath(node.parent)
-                val fullPath = FileUtils.joinPath(nodeParent, node.name)
-                FileItem(
-                    name = node.name,
-                    path = fullPath,
-                    parentPath = nodeParent,
-                    size = node.size,
-                    isDir = node.isDir,
-                    modifiedEpochMs = 0L,
-                    modifiedRaw = "",
-                    rawType = node.type,
-                    category = FileUtils.classifyFile(node.name, node.isDir, node.type)
-                )
+            val items = withContext(Dispatchers.Default) {
+                data?.content.orEmpty().map { node ->
+                    val nodeParent = FileUtils.normalizePath(node.parent)
+                    val fullPath = FileUtils.joinPath(nodeParent, node.name)
+                    FileUtils.buildFileItem(
+                        name = node.name,
+                        path = fullPath,
+                        parentPath = nodeParent,
+                        size = node.size,
+                        isDir = node.isDir,
+                        modifiedEpochMs = 0L,
+                        modifiedRaw = "",
+                        rawType = node.type,
+                        category = FileUtils.classifyFile(node.name, node.isDir, node.type)
+                    )
+                }
             }
             items to (data?.total ?: items.size)
         }
@@ -526,9 +544,11 @@ class FileRepository(
                     .getOrDefault(emptyList())
             }
 
-            buildList {
-                undoneDtos.forEach { add(it.toDomain(isDone = false)) }
-                doneDtos.forEach { add(it.toDomain(isDone = true)) }
+            withContext(Dispatchers.Default) {
+                buildList {
+                    undoneDtos.forEach { add(it.toDomain(isDone = false)) }
+                    doneDtos.forEach { add(it.toDomain(isDone = true)) }
+                }
             }
         }
     }
@@ -557,7 +577,7 @@ class FileRepository(
 
     private fun FsObjDto.toDomain(parentPath: String, serverUrl: String): FileItem {
         val fullPath = FileUtils.joinPath(parentPath, name)
-        return FileItem(
+        return FileUtils.buildFileItem(
             name = name,
             path = fullPath,
             parentPath = parentPath,
@@ -594,7 +614,7 @@ class FileRepository(
         )
 
     private fun CachedFileEntity.toDomain(): FileItem =
-        FileItem(
+        FileUtils.buildFileItem(
             name = name,
             path = path,
             parentPath = parentPath,
@@ -610,18 +630,22 @@ class FileRepository(
             hashInfo = hashInfo
         )
 
-    private fun OfflineTaskDto.toDomain(isDone: Boolean): OfflineTask =
-        OfflineTask(
+    private fun OfflineTaskDto.toDomain(isDone: Boolean): OfflineTask {
+        val clampedProgress = progress.coerceIn(0.0, 100.0)
+        return OfflineTask(
             id = id,
             name = name,
             creator = creator,
             state = state,
             statusText = status,
-            progress = progress.coerceIn(0.0, 100.0),
+            progress = clampedProgress,
             totalBytes = totalBytes,
             error = error,
-            isDone = isDone
+            isDone = isDone,
+            formattedTotalBytes = if (totalBytes > 0L) FileUtils.formatBytes(totalBytes) else "",
+            formattedStatusText = status.ifBlank { String.format(java.util.Locale.US, "%.1f%%", clampedProgress) }
         )
+    }
 
     companion object {
         const val DEFAULT_PER_PAGE = 50

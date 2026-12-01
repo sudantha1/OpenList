@@ -1,5 +1,7 @@
 package com.openlist.android.domain.model
 
+import androidx.compose.runtime.Immutable
+
 enum class TransferType {
     UPLOAD,
     DOWNLOAD
@@ -14,6 +16,7 @@ enum class TransferStatus {
     CANCELED
 }
 
+@Immutable
 data class TransferTask(
     val id: String,
     val serverId: String,
@@ -30,8 +33,12 @@ data class TransferTask(
     val errorMessage: String = "",
     val folderPassword: String = "",
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val formattedProgressText: String = "0 B"
 ) {
+    val name: String
+        get() = id
+
     val progressFraction: Float
         get() = if (totalBytes > 0L) {
             (transferredBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
@@ -43,6 +50,7 @@ data class TransferTask(
         get() = (progressFraction * 100f).toInt().coerceIn(0, 100)
 }
 
+@Immutable
 data class OfflineTask(
     val id: String,
     val name: String,
@@ -52,7 +60,9 @@ data class OfflineTask(
     val progress: Double,
     val totalBytes: Long,
     val error: String,
-    val isDone: Boolean
+    val isDone: Boolean,
+    val formattedTotalBytes: String = "",
+    val formattedStatusText: String = ""
 ) {
     val stateLabel: String
         get() = when (state) {

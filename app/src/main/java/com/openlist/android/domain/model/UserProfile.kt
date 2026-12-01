@@ -1,5 +1,8 @@
 package com.openlist.android.domain.model
 
+import androidx.compose.runtime.Immutable
+
+@Immutable
 data class UserProfile(
     val id: Long = 0L,
     val username: String = "",

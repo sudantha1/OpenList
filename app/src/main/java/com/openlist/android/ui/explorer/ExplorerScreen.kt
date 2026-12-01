@@ -28,8 +28,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -108,6 +109,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.openlist.android.domain.model.BreadcrumbSegment
 import com.openlist.android.domain.model.FileCategory
 import com.openlist.android.domain.model.FileItem
 import com.openlist.android.domain.model.PlaybackResumeInfo
@@ -116,7 +118,6 @@ import com.openlist.android.domain.model.VideoPlayerMode
 import com.openlist.android.domain.model.ViewMode
 import com.openlist.android.ui.components.FileThumbnailOrIcon
 import com.openlist.android.ui.components.MarkdownContent
-import com.openlist.android.util.FileUtils
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -147,9 +148,7 @@ fun ExplorerScreen(
     var showFabMenu by remember { mutableStateOf(false) }
     var readmeExpanded by rememberSaveable(state.currentPath) { mutableStateOf(false) }
 
-    val sortedItems = remember(state.rawItems, settings.sortConfig) {
-        viewModel.sortedItems(state.rawItems, settings.sortConfig)
-    }
+    val sortedItems = state.sortedItems
 
     val uploadPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -498,7 +497,7 @@ fun ExplorerScreen(
 
             // Horizontal Scrollable Breadcrumb Bar
             BreadcrumbBar(
-                currentPath = state.currentPath,
+                breadcrumbs = state.breadcrumbs,
                 onBreadcrumbClick = { target -> viewModel.navigateTo(target) }
             )
 
@@ -586,11 +585,7 @@ fun ExplorerScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (targetItem.isDir) {
-                                "Folder · ${FileUtils.formatTimestamp(targetItem.modifiedEpochMs)}"
-                            } else {
-                                "${FileUtils.formatBytes(targetItem.size)} · ${FileUtils.formatTimestamp(targetItem.modifiedEpochMs)}"
-                            },
+                            text = targetItem.actionSheetSubtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -745,15 +740,14 @@ fun ExplorerScreen(
 
 @Composable
 private fun BreadcrumbBar(
-    currentPath: String,
+    breadcrumbs: List<BreadcrumbSegment>,
     onBreadcrumbClick: (String) -> Unit
 ) {
-    val crumbs = remember(currentPath) { FileUtils.breadcrumbsFor(currentPath) }
     val rowState = rememberLazyListState()
 
-    LaunchedEffect(crumbs.size) {
-        if (crumbs.isNotEmpty()) {
-            rowState.animateScrollToItem(crumbs.lastIndex)
+    LaunchedEffect(breadcrumbs.size) {
+        if (breadcrumbs.isNotEmpty()) {
+            rowState.animateScrollToItem(breadcrumbs.lastIndex)
         }
     }
 
@@ -763,8 +757,8 @@ private fun BreadcrumbBar(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth()
     ) {
-        itemsIndexed(crumbs, key = { _, pair -> pair.second }) { index, (label, path) ->
-            val isLast = index == crumbs.lastIndex
+        itemsIndexed(breadcrumbs, key = { _, seg -> seg.path }) { index, seg ->
+            val isLast = index == breadcrumbs.lastIndex
             Surface(
                 shape = RoundedCornerShape(8.dp),
                 color = if (isLast) {
@@ -774,10 +768,10 @@ private fun BreadcrumbBar(
                 },
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable { onBreadcrumbClick(path) }
+                    .clickable { onBreadcrumbClick(seg.path) }
             ) {
                 Text(
-                    text = label,
+                    text = seg.label,
                     style = MaterialTheme.typography.labelLarge.copy(
                         fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal
                     ),
@@ -844,7 +838,11 @@ private fun ExplorerListView(
             }
         }
 
-        itemsIndexed(items, key = { _, item -> item.path }) { _, item ->
+        items(
+            items = items,
+            key = { it.name },
+            contentType = { if (it.isDir) "folder" else "file" }
+        ) { item ->
             val isSelected = item.path in selectedPaths
             val resumeInfo = progressMap[item.path]
 
@@ -891,16 +889,10 @@ private fun ExplorerListView(
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(2.dp))
-                    val metaText = buildString {
-                        if (!item.isDir) {
-                            append(FileUtils.formatBytes(item.size))
-                            append(" · ")
-                        }
-                        append(FileUtils.formatTimestamp(item.modifiedEpochMs))
-                        if (resumeInfo != null && resumeInfo.positionMs > 3_000L) {
-                            append(" · Resume ")
-                            append(FileUtils.formatDurationMs(resumeInfo.positionMs))
-                        }
+                    val metaText = if (resumeInfo != null && resumeInfo.positionMs > 3_000L) {
+                        "${item.listSubtitle} · Resume ${resumeInfo.formattedPosition}"
+                    } else {
+                        item.listSubtitle
                     }
                     Text(
                         text = metaText,
@@ -913,10 +905,7 @@ private fun ExplorerListView(
                     if (resumeInfo != null && resumeInfo.durationMs > 0L) {
                         Spacer(modifier = Modifier.height(4.dp))
                         LinearProgressIndicator(
-                            progress = {
-                                (resumeInfo.positionMs.toFloat() / resumeInfo.durationMs.toFloat())
-                                    .coerceIn(0f, 1f)
-                            },
+                            progress = { resumeInfo.progressFraction },
                             modifier = Modifier
                                 .fillMaxWidth(0.55f)
                                 .height(3.dp)
@@ -1000,7 +989,11 @@ private fun ExplorerGridView(
             }
         }
 
-        itemsIndexed(items, key = { _, item -> item.path }) { _, item ->
+        items(
+            items = items,
+            key = { it.name },
+            contentType = { if (it.isDir) "folder" else "file" }
+        ) { item ->
             val isSelected = item.path in selectedPaths
             val resumeInfo = progressMap[item.path]
 
@@ -1061,10 +1054,7 @@ private fun ExplorerGridView(
                         }
                         if (resumeInfo != null && resumeInfo.durationMs > 0L) {
                             LinearProgressIndicator(
-                                progress = {
-                                    (resumeInfo.positionMs.toFloat() / resumeInfo.durationMs.toFloat())
-                                        .coerceIn(0f, 1f)
-                                },
+                                progress = { resumeInfo.progressFraction },
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .fillMaxWidth()
@@ -1083,7 +1073,7 @@ private fun ExplorerGridView(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = if (item.isDir) "Folder" else FileUtils.formatBytes(item.size),
+                            text = item.formattedSize,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1

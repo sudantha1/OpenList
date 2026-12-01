@@ -2,6 +2,7 @@ package com.openlist.android.ui.gallery
 
 import android.content.Context
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.ViewModel
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@Immutable
 data class ImageInfoData(
     val item: FileItem,
     val provider: String = "",
@@ -31,6 +33,7 @@ data class ImageInfoData(
     val isLoadingExif: Boolean = false
 )
 
+@Immutable
 data class GalleryUiState(
     val images: List<FileItem> = emptyList(),
     val initialIndex: Int = 0,
@@ -74,8 +77,10 @@ class GalleryViewModel(
                 perPage = 200
             ).getOrNull()?.items.orEmpty()
 
-            val sortedImages = FileUtils.sortItems(sourceItems, sortConfig)
-                .filter { it.category == FileCategory.IMAGE }
+            val sortedImages = withContext(Dispatchers.Default) {
+                FileUtils.sortItems(sourceItems, sortConfig)
+                    .filter { it.category == FileCategory.IMAGE }
+            }
 
             val finalImages = if (sortedImages.isNotEmpty()) {
                 sortedImages
@@ -89,7 +94,9 @@ class GalleryViewModel(
                 }
             }
 
-            val startIdx = finalImages.indexOfFirst { it.path == initialFilePath }.coerceAtLeast(0)
+            val startIdx = withContext(Dispatchers.Default) {
+                finalImages.indexOfFirst { it.path == initialFilePath }.coerceAtLeast(0)
+            }
             _uiState.update {
                 it.copy(
                     images = finalImages,

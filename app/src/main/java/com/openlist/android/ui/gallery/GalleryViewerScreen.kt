@@ -69,7 +69,6 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Size
 import com.openlist.android.domain.model.FileItem
-import com.openlist.android.util.FileUtils
 import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -141,6 +140,7 @@ fun GalleryViewerScreen(
     ) {
         HorizontalPager(
             state = pagerState,
+            key = { pageIdx -> state.images[pageIdx].name },
             beyondViewportPageCount = 1,
             modifier = Modifier.fillMaxSize()
         ) { pageIdx ->
@@ -187,7 +187,7 @@ fun GalleryViewerScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${pagerState.currentPage + 1} / ${state.images.size} · ${FileUtils.formatBytes(currentItem.size)}",
+                        text = "${pagerState.currentPage + 1} / ${state.images.size} · ${currentItem.formattedSize}",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color(0xFFCBD5E1)
                     )
@@ -255,8 +255,8 @@ fun GalleryViewerScreen(
 
                 MetadataRow("File Name", info.item.name)
                 MetadataRow("Path", info.item.path, monospace = true)
-                MetadataRow("File Size", FileUtils.formatBytes(info.item.size))
-                MetadataRow("Modified", FileUtils.formatTimestamp(info.item.modifiedEpochMs))
+                MetadataRow("File Size", info.item.formattedSize)
+                MetadataRow("Modified", info.item.formattedModified)
                 if (info.provider.isNotBlank()) {
                     MetadataRow("Storage Driver", info.provider)
                 }
@@ -394,12 +394,16 @@ private fun ZoomableProgressiveImage(
 
         // Layer 1: Instant cached thumbnail preview
         if (item.thumb.isNotBlank()) {
-            AsyncImage(
-                model = ImageRequest.Builder(context)
+            val thumbRequest = remember(context, item.thumb, thumbKey) {
+                ImageRequest.Builder(context)
                     .data(item.thumb)
+                    .allowHardware(true)
                     .memoryCacheKey(thumbKey)
                     .diskCacheKey(thumbKey)
-                    .build(),
+                    .build()
+            }
+            AsyncImage(
+                model = thumbRequest,
                 contentDescription = item.name,
                 contentScale = ContentScale.Fit,
                 modifier = graphicsMod
@@ -408,13 +412,17 @@ private fun ZoomableProgressiveImage(
 
         // Layer 2: Progressive full-resolution raw_url
         if (!fullResUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = ImageRequest.Builder(context)
+            val fullResRequest = remember(context, fullResUrl, thumbKey) {
+                ImageRequest.Builder(context)
                     .data(fullResUrl)
                     .placeholderMemoryCacheKey(thumbKey)
                     .size(Size.ORIGINAL)
+                    .allowHardware(true)
                     .crossfade(200)
-                    .build(),
+                    .build()
+            }
+            AsyncImage(
+                model = fullResRequest,
                 contentDescription = item.name,
                 contentScale = ContentScale.Fit,
                 modifier = graphicsMod

@@ -50,7 +50,6 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.openlist.android.R
 import com.openlist.android.di.AppContainer
-import com.openlist.android.domain.model.TransferStatus
 import com.openlist.android.ui.auth.AuthScreen
 import com.openlist.android.ui.auth.AuthViewModel
 import com.openlist.android.ui.explorer.ExplorerScreen
@@ -105,12 +104,8 @@ fun OpenListNavGraph(
 
     val activeProfile by container.authRepository.activeProfileFlow.collectAsStateWithLifecycle()
     val allProfiles by container.authRepository.profilesFlow.collectAsStateWithLifecycle()
-    val allTransfers by container.transferManager.transfersFlow.collectAsStateWithLifecycle()
+    val activeTransferCount by container.transferManager.activeTransferCountFlow.collectAsStateWithLifecycle()
     val settings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle()
-
-    val activeTransferCount = allTransfers.count {
-        it.status == TransferStatus.RUNNING || it.status == TransferStatus.QUEUED
-    }
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route.orEmpty()

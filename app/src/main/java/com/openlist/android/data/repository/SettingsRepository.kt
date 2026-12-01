@@ -12,6 +12,7 @@ import com.openlist.android.domain.model.SortConfig
 import com.openlist.android.domain.model.ThemeMode
 import com.openlist.android.domain.model.VideoPlayerMode
 import com.openlist.android.domain.model.ViewMode
+import com.openlist.android.util.FileUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
@@ -74,12 +75,19 @@ class SettingsRepository(
             directorySize(previewDir)
         val cachedDirCount = runCatching { directoryCacheDao.countCachedDirectories() }.getOrDefault(0)
 
-        CacheStats(
-            imageMemoryBytes = memBytes,
-            imageDiskBytes = diskBytes,
-            roomCacheBytes = roomAndPreviewBytes,
-            cachedDirectoryCount = cachedDirCount
-        )
+        val imageTotal = memBytes + diskBytes
+        val totalBytes = imageTotal + roomAndPreviewBytes
+        withContext(Dispatchers.Default) {
+            CacheStats(
+                imageMemoryBytes = memBytes,
+                imageDiskBytes = diskBytes,
+                roomCacheBytes = roomAndPreviewBytes,
+                cachedDirectoryCount = cachedDirCount,
+                formattedImageCache = FileUtils.formatBytes(imageTotal),
+                formattedRoomCache = FileUtils.formatBytes(roomAndPreviewBytes),
+                formattedTotalCache = FileUtils.formatBytes(totalBytes)
+            )
+        }
     }
 
     @OptIn(ExperimentalCoilApi::class)

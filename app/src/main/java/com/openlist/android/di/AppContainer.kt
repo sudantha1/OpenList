@@ -19,6 +19,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
@@ -47,8 +49,10 @@ class AppContainer(context: Context) {
 
     private val authInterceptor = AuthInterceptor(sessionHolder)
     private val dynamicBaseUrlInterceptor = DynamicBaseUrlInterceptor(sessionHolder)
+    private val sharedConnectionPool = ConnectionPool(5, 60, TimeUnit.SECONDS)
 
     val apiOkHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectionPool(sharedConnectionPool)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(45, TimeUnit.SECONDS)
@@ -68,16 +72,33 @@ class AppContainer(context: Context) {
         .build()
 
     /**
-     * Dedicated OkHttpClient for large file streaming, downloads, uploads, Coil images, and Media3 ExoPlayer.
+     * Dedicated OkHttpClient for large file streaming, downloads, uploads, and Media3 ExoPlayer.
      * Injects Authorization ONLY when hitting the active OpenList host, avoiding header pollution on signed S3/CDN URLs.
      */
     val streamingOkHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectionPool(sharedConnectionPool)
         .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS)
         .writeTimeout(0, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .addInterceptor(authInterceptor)
+        .build()
+
+    /**
+     * Dedicated Coil OkHttpClient capped at maxRequests = 8 and maxRequestsPerHost = 4
+     * so rapid thumbnail scrolling never saturates sockets, CPU decode threads, or frame pacing.
+     */
+    val coilOkHttpClient: OkHttpClient = streamingOkHttpClient.newBuilder()
+        .dispatcher(
+            Dispatcher().apply {
+                maxRequests = 8
+                maxRequestsPerHost = 4
+            }
+        )
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
     val apiService: OpenListApiService = Retrofit.Builder()

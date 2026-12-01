@@ -1,6 +1,7 @@
 package com.openlist.android.util
 
 import android.webkit.MimeTypeMap
+import com.openlist.android.domain.model.BreadcrumbSegment
 import com.openlist.android.domain.model.FileCategory
 import com.openlist.android.domain.model.FileItem
 import com.openlist.android.domain.model.SortConfig
@@ -85,6 +86,66 @@ object FileUtils {
             result.add(part to current)
         }
         return result
+    }
+
+    fun breadcrumbSegmentsFor(path: String): List<BreadcrumbSegment> {
+        val norm = normalizePath(path)
+        val result = mutableListOf(BreadcrumbSegment(label = "Root", path = "/"))
+        if (norm == "/") return result
+        val parts = norm.trim('/').split('/')
+        var current = ""
+        for (part in parts) {
+            current = "$current/$part"
+            result.add(BreadcrumbSegment(label = part, path = current))
+        }
+        return result
+    }
+
+    fun buildFileItem(
+        name: String,
+        path: String,
+        parentPath: String,
+        size: Long,
+        isDir: Boolean,
+        modifiedEpochMs: Long,
+        modifiedRaw: String,
+        createdRaw: String = "",
+        sign: String = "",
+        thumb: String = "",
+        rawType: Int = 0,
+        category: FileCategory = classifyFile(name, isDir, rawType),
+        hashInfo: String = ""
+    ): FileItem {
+        val formattedSize = if (isDir) "Folder" else formatBytes(size)
+        val formattedModified = formatTimestamp(modifiedEpochMs)
+        val listSubtitle = if (isDir) formattedModified else "$formattedSize · $formattedModified"
+        val actionSheetSubtitle = if (isDir) {
+            "Folder · $formattedModified"
+        } else {
+            "$formattedSize · $formattedModified"
+        }
+        val searchSubtitle = if (isDir) parentPath else "$parentPath · $formattedSize"
+
+        return FileItem(
+            name = name,
+            path = path,
+            parentPath = parentPath,
+            size = size,
+            isDir = isDir,
+            modifiedEpochMs = modifiedEpochMs,
+            modifiedRaw = modifiedRaw,
+            createdRaw = createdRaw,
+            sign = sign,
+            thumb = thumb,
+            rawType = rawType,
+            category = category,
+            hashInfo = hashInfo,
+            formattedSize = formattedSize,
+            formattedModified = formattedModified,
+            listSubtitle = listSubtitle,
+            actionSheetSubtitle = actionSheetSubtitle,
+            searchSubtitle = searchSubtitle
+        )
     }
 
     /**

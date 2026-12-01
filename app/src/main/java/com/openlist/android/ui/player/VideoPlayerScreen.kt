@@ -74,7 +74,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,6 +92,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -101,7 +106,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.openlist.android.util.FileUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 enum class PlayerResizeOption(val mode: Int, val label: String) {
@@ -121,31 +129,39 @@ private sealed interface GestureHud {
 fun VideoPlayerScreen(
     exoPlayer: ExoPlayer,
     payload: PlayerMediaPayload,
+    initialOverridePositionMs: Long,
+    initialPlayWhenReady: Boolean,
     isInPipMode: Boolean,
     backgroundAudioEnabled: Boolean,
     onToggleBackgroundAudio: (Boolean) -> Unit,
     onEnterPip: () -> Unit,
     onSavePosition: (positionMs: Long, durationMs: Long) -> Unit,
     onClearSavedPosition: () -> Unit,
+    onReleasePlayerIfInactive: () -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val lifecycleOwner = LocalLifecycleOwner.current
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     }
+
+    val latestIsInPip by rememberUpdatedState(isInPipMode)
+    val latestBackgroundAudio by rememberUpdatedState(backgroundAudioEnabled)
+    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
     var allSubtitles by remember(payload.filePath) {
         mutableStateOf(payload.externalSubtitles)
     }
 
-    var isPlaying by remember { mutableStateOf(exoPlayer.isPlaying) }
-    var isBuffering by remember { mutableStateOf(true) }
-    var playbackError by remember { mutableStateOf<String?>(null) }
-    var currentPositionMs by remember { mutableLongStateOf(0L) }
-    var bufferedPositionMs by remember { mutableLongStateOf(0L) }
-    var durationMs by remember { mutableLongStateOf(0L) }
-    var currentTracks by remember { mutableStateOf(exoPlayer.currentTracks) }
+    var isPlaying by remember(exoPlayer) { mutableStateOf(exoPlayer.isPlaying) }
+    var isBuffering by remember(exoPlayer) { mutableStateOf(exoPlayer.playbackState == Player.STATE_BUFFERING || exoPlayer.playbackState == Player.STATE_IDLE) }
+    var playbackError by remember(exoPlayer) { mutableStateOf<String?>(null) }
+    var currentPositionMs by remember(exoPlayer) { mutableLongStateOf(exoPlayer.currentPosition.coerceAtLeast(0L)) }
+    var bufferedPositionMs by remember(exoPlayer) { mutableLongStateOf(exoPlayer.bufferedPosition.coerceAtLeast(0L)) }
+    var durationMs by remember(exoPlayer) { mutableLongStateOf(exoPlayer.duration.coerceAtLeast(0L)) }
+    var currentTracks by remember(exoPlayer) { mutableStateOf(exoPlayer.currentTracks) }
 
     var controlsVisible by remember { mutableStateOf(true) }
     var screenLocked by remember { mutableStateOf(false) }
@@ -156,10 +172,16 @@ fun VideoPlayerScreen(
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showTrackDialog by remember { mutableStateOf(false) }
     var showResumePrompt by remember(payload.filePath) {
-        mutableStateOf(!payload.autoResume && payload.savedResume != null)
+        mutableStateOf(!payload.autoResume && payload.savedResume != null && initialOverridePositionMs == C.TIME_UNSET)
     }
     var resumedBannerPosition by remember(payload.filePath) {
-        mutableStateOf(if (payload.autoResume) payload.savedResume?.positionMs else null)
+        mutableStateOf(
+            if (payload.autoResume && initialOverridePositionMs == C.TIME_UNSET) {
+                payload.savedResume?.positionMs
+            } else {
+                null
+            }
+        )
     }
 
     var activeHud by remember { mutableStateOf<GestureHud?>(null) }
@@ -183,16 +205,23 @@ fun VideoPlayerScreen(
             .build()
     }
 
-    // Prepare media item when payload loads
-    LaunchedEffect(payload.filePath, payload.streamUrl) {
-        val initialPos = if (payload.autoResume) {
-            payload.savedResume?.positionMs ?: 0L
-        } else {
-            0L
+    // Prepare media item when payload or recreated player loads (skip if already prepared on active background session)
+    LaunchedEffect(exoPlayer, payload.filePath, payload.streamUrl) {
+        if (exoPlayer.currentMediaItem?.mediaId != payload.filePath) {
+            val initialPos = when {
+                initialOverridePositionMs != C.TIME_UNSET -> initialOverridePositionMs
+                payload.autoResume -> payload.savedResume?.positionMs ?: 0L
+                else -> 0L
+            }
+            exoPlayer.setMediaItem(buildConfiguredMediaItem(allSubtitles), initialPos)
+            exoPlayer.setPlaybackSpeed(playbackSpeed)
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = if (initialOverridePositionMs != C.TIME_UNSET) {
+                initialPlayWhenReady
+            } else {
+                true
+            }
         }
-        exoPlayer.setMediaItem(buildConfiguredMediaItem(allSubtitles), initialPos)
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
     }
 
     // Auto-dismiss resumed banner after 6s
@@ -219,13 +248,13 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Observe ExoPlayer events
+    // Observe ExoPlayer events and strictly release onDispose when not in PiP / Background Audio
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
                 if (!playing) {
-                    onSavePosition(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
+                    onSavePosition(exoPlayer.currentPosition.coerceAtLeast(0L), exoPlayer.duration.coerceAtLeast(0L))
                 }
             }
 
@@ -250,24 +279,39 @@ fun VideoPlayerScreen(
         }
         exoPlayer.addListener(listener)
         onDispose {
-            onSavePosition(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
+            onSavePosition(exoPlayer.currentPosition.coerceAtLeast(0L), exoPlayer.duration.coerceAtLeast(0L))
             exoPlayer.removeListener(listener)
+            playerViewRef?.player = null
+            val isStoppingOrFinishing = activity?.isFinishing == true ||
+                !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            if (isStoppingOrFinishing && !latestIsInPip && !(latestBackgroundAudio && exoPlayer.isPlaying)) {
+                onReleasePlayerIfInactive()
+            }
         }
     }
 
-    // Poll playback position & persist periodically
-    LaunchedEffect(exoPlayer) {
-        var tick = 0
-        while (true) {
-            currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-            bufferedPositionMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
-            val d = exoPlayer.duration
-            if (d > 0L) durationMs = d
-            tick++
-            if (tick % 8 == 0 && exoPlayer.isPlaying) {
-                onSavePosition(currentPositionMs, durationMs)
+    // Lifecycle-aware playback position updater: pauses immediately when app is minimized or media is paused
+    LaunchedEffect(exoPlayer, isPlaying, lifecycleOwner) {
+        currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+        bufferedPositionMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+        val initialDuration = exoPlayer.duration
+        if (initialDuration > 0L) durationMs = initialDuration
+
+        if (!isPlaying) return@LaunchedEffect
+
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var tick = 0
+            while (isActive && exoPlayer.isPlaying) {
+                currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                bufferedPositionMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+                val d = exoPlayer.duration
+                if (d > 0L) durationMs = d
+                tick++
+                if (tick % 10 == 0) {
+                    onSavePosition(currentPositionMs, durationMs)
+                }
+                delay(500L)
             }
-            delay(500L)
         }
     }
 
@@ -318,15 +362,18 @@ fun VideoPlayerScreen(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     useController = false
-                    keepScreenOn = true
+                    keepScreenOn = isPlaying && !payload.isAudioOnly
                     resizeMode = currentResize.mode
                     player = exoPlayer
+                    playerViewRef = this
                 }
             },
             update = { view ->
+                playerViewRef = view
                 if (view.player !== exoPlayer) {
                     view.player = exoPlayer
                 }
+                view.keepScreenOn = isPlaying && !payload.isAudioOnly
                 view.resizeMode = currentResize.mode
             },
             modifier = Modifier.fillMaxSize()
@@ -974,11 +1021,15 @@ private fun TrackSelectorDialog(
     onLoadLocalSubtitle: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val audioGroups = remember(tracks) {
-        tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
-    }
-    val textGroups = remember(tracks) {
-        tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+    val (audioGroups, textGroups) by produceState(
+        initialValue = emptyList<Tracks.Group>() to emptyList<Tracks.Group>(),
+        key1 = tracks
+    ) {
+        value = withContext(Dispatchers.Default) {
+            val audio = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+            val text = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+            audio to text
+        }
     }
     val subtitlesDisabled = exoPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
 

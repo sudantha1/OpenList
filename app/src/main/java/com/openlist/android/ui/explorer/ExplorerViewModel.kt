@@ -1,6 +1,7 @@
 package com.openlist.android.ui.explorer
 
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -9,6 +10,7 @@ import com.openlist.android.data.repository.FileRepository
 import com.openlist.android.data.repository.PlaybackRepository
 import com.openlist.android.data.repository.SettingsRepository
 import com.openlist.android.domain.model.AppSettings
+import com.openlist.android.domain.model.BreadcrumbSegment
 import com.openlist.android.domain.model.FileDetail
 import com.openlist.android.domain.model.FileItem
 import com.openlist.android.domain.model.OpenListException
@@ -19,6 +21,7 @@ import com.openlist.android.domain.model.SortConfig
 import com.openlist.android.domain.model.ViewMode
 import com.openlist.android.service.TransferManager
 import com.openlist.android.util.FileUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -27,28 +30,34 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class FolderTransferAction {
     MOVE,
     COPY
 }
 
+@Immutable
 data class FolderPickerState(
     val action: FolderTransferAction,
     val sourceDir: String,
     val itemNames: List<String>,
     val currentBrowsePath: String = "/",
+    val parentBrowsePath: String = "/",
     val directories: List<FileItem> = emptyList(),
     val isLoading: Boolean = false,
     val error: String? = null
 )
 
+@Immutable
 data class DirectLinkDialogState(
     val item: FileItem,
     val directUrl: String,
@@ -56,6 +65,7 @@ data class DirectLinkDialogState(
     val isResolvingRawUrl: Boolean = true
 )
 
+@Immutable
 data class SearchUiState(
     val isOpen: Boolean = false,
     val keywords: String = "",
@@ -68,9 +78,12 @@ data class SearchUiState(
     val error: String? = null
 )
 
+@Immutable
 data class ExplorerUiState(
     val currentPath: String = "/",
+    val breadcrumbs: List<BreadcrumbSegment> = listOf(BreadcrumbSegment("Root", "/")),
     val rawItems: List<FileItem> = emptyList(),
+    val sortedItems: List<FileItem> = emptyList(),
     val totalItems: Int = 0,
     val currentPage: Int = 1,
     val hasMorePages: Boolean = false,
@@ -147,19 +160,45 @@ class ExplorerViewModel(
                     }
                 }
         }
+
+        viewModelScope.launch {
+            settings
+                .map { it.sortConfig }
+                .distinctUntilChanged()
+                .collect { sortConfig ->
+                    val currentRaw = _uiState.value.rawItems
+                    if (currentRaw.isNotEmpty()) {
+                        val resorted = sortItemsOnDefault(currentRaw, sortConfig)
+                        _uiState.update { state ->
+                            if (state.rawItems === currentRaw || state.rawItems == currentRaw) {
+                                state.copy(sortedItems = resorted)
+                            } else {
+                                state
+                            }
+                        }
+                    }
+                }
+        }
     }
 
-    fun sortedItems(items: List<FileItem>, sortConfig: SortConfig): List<FileItem> {
-        return FileUtils.sortItems(items, sortConfig)
+    private suspend fun sortItemsOnDefault(
+        items: List<FileItem>,
+        sortConfig: SortConfig = settings.value.sortConfig
+    ): List<FileItem> = withContext(Dispatchers.Default) {
+        FileUtils.sortItems(items.distinctBy { it.name }, sortConfig)
     }
 
     fun navigateTo(path: String, explicitPassword: String? = null) {
-        val normPath = FileUtils.normalizePath(path)
         directoryLoadJob?.cancel()
         directoryLoadJob = viewModelScope.launch {
+            val (normPath, crumbs) = withContext(Dispatchers.Default) {
+                val normalized = FileUtils.normalizePath(path)
+                normalized to FileUtils.breadcrumbSegmentsFor(normalized)
+            }
             _uiState.update {
                 it.copy(
                     currentPath = normPath,
+                    breadcrumbs = crumbs,
                     selectedPaths = emptySet(),
                     errorMessage = null,
                     isLoadingInitial = true,
@@ -171,9 +210,11 @@ class ExplorerViewModel(
             // Emit Room cached listing immediately for zero-latency navigation
             val cached = fileRepository.getCachedDirectory(normPath)
             if (cached != null && cached.items.isNotEmpty()) {
+                val sortedCached = sortItemsOnDefault(cached.items)
                 _uiState.update {
                     it.copy(
                         rawItems = cached.items,
+                        sortedItems = sortedCached,
                         totalItems = cached.total,
                         currentPage = cached.page,
                         hasMorePages = cached.hasMore,
@@ -196,10 +237,16 @@ class ExplorerViewModel(
 
             networkResult.fold(
                 onSuccess = { listing ->
+                    val sortedNetwork = sortItemsOnDefault(listing.items)
+                    val listingCrumbs = withContext(Dispatchers.Default) {
+                        FileUtils.breadcrumbSegmentsFor(listing.path)
+                    }
                     _uiState.update {
                         it.copy(
                             currentPath = listing.path,
+                            breadcrumbs = listingCrumbs,
                             rawItems = listing.items,
+                            sortedItems = sortedNetwork,
                             totalItems = listing.total,
                             currentPage = 1,
                             hasMorePages = listing.hasMore,
@@ -245,9 +292,11 @@ class ExplorerViewModel(
 
             result.fold(
                 onSuccess = { listing ->
+                    val sorted = sortItemsOnDefault(listing.items)
                     _uiState.update {
                         it.copy(
                             rawItems = listing.items,
+                            sortedItems = sorted,
                             totalItems = listing.total,
                             currentPage = 1,
                             hasMorePages = listing.hasMore,
@@ -286,11 +335,18 @@ class ExplorerViewModel(
             )
             result.fold(
                 onSuccess = { listing ->
+                    val currentSnapshot = _uiState.value
+                    if (currentSnapshot.currentPath != targetPath) return@fold
+                    val (merged, sortedMerged) = withContext(Dispatchers.Default) {
+                        val combined = (currentSnapshot.rawItems + listing.items).distinctBy { it.path }
+                        val sorted = FileUtils.sortItems(combined.distinctBy { it.name }, settings.value.sortConfig)
+                        combined to sorted
+                    }
                     _uiState.update { cur ->
                         if (cur.currentPath != targetPath) return@update cur
-                        val merged = (cur.rawItems + listing.items).distinctBy { it.path }
                         cur.copy(
                             rawItems = merged,
+                            sortedItems = sortedMerged,
                             totalItems = listing.total,
                             currentPage = nextPage,
                             hasMorePages = merged.size < listing.total,
@@ -385,8 +441,13 @@ class ExplorerViewModel(
     }
 
     fun selectAll() {
-        _uiState.update { state ->
-            state.copy(selectedPaths = state.rawItems.map { it.path }.toSet())
+        viewModelScope.launch {
+            val allPaths = withContext(Dispatchers.Default) {
+                _uiState.value.rawItems.mapTo(HashSet()) { it.path }
+            }
+            _uiState.update { state ->
+                state.copy(selectedPaths = allPaths)
+            }
         }
     }
 
@@ -394,9 +455,9 @@ class ExplorerViewModel(
         _uiState.update { it.copy(selectedPaths = emptySet()) }
     }
 
-    private fun selectedItems(): List<FileItem> {
+    private suspend fun selectedItemsOnDefault(): List<FileItem> = withContext(Dispatchers.Default) {
         val state = _uiState.value
-        return state.rawItems.filter { it.path in state.selectedPaths }
+        state.rawItems.filter { it.path in state.selectedPaths }
     }
 
     // Item actions & dialogs
@@ -453,9 +514,11 @@ class ExplorerViewModel(
     }
 
     fun promptBatchDelete() {
-        val items = selectedItems()
-        if (items.isNotEmpty()) {
-            promptDelete(items)
+        viewModelScope.launch {
+            val items = selectedItemsOnDefault()
+            if (items.isNotEmpty()) {
+                promptDelete(items)
+            }
         }
     }
 
@@ -494,33 +557,51 @@ class ExplorerViewModel(
     // Move / Copy Folder Picker
     fun openFolderPicker(action: FolderTransferAction, items: List<FileItem>) {
         if (items.isEmpty()) return
-        val srcDir = items.first().parentPath
-        val initialBrowse = srcDir
-        _uiState.update {
-            it.copy(
-                actionSheetItem = null,
-                folderPicker = FolderPickerState(
-                    action = action,
-                    sourceDir = srcDir,
-                    itemNames = items.map { f -> f.name },
-                    currentBrowsePath = initialBrowse,
-                    isLoading = true
+        viewModelScope.launch {
+            val (srcDir, names, parentBrowse) = withContext(Dispatchers.Default) {
+                val src = items.first().parentPath
+                Triple(src, items.map { f -> f.name }, FileUtils.parentPathOf(src))
+            }
+            _uiState.update {
+                it.copy(
+                    actionSheetItem = null,
+                    folderPicker = FolderPickerState(
+                        action = action,
+                        sourceDir = srcDir,
+                        itemNames = names,
+                        currentBrowsePath = srcDir,
+                        parentBrowsePath = parentBrowse,
+                        isLoading = true
+                    )
                 )
-            )
+            }
+            browseFolderPicker(srcDir)
         }
-        browseFolderPicker(initialBrowse)
     }
 
     fun openBatchFolderPicker(action: FolderTransferAction) {
-        openFolderPicker(action, selectedItems())
+        viewModelScope.launch {
+            val items = selectedItemsOnDefault()
+            openFolderPicker(action, items)
+        }
     }
 
     fun browseFolderPicker(path: String) {
-        val norm = FileUtils.normalizePath(path)
         viewModelScope.launch {
+            val (norm, parentNorm) = withContext(Dispatchers.Default) {
+                val n = FileUtils.normalizePath(path)
+                n to FileUtils.parentPathOf(n)
+            }
             _uiState.update { state ->
                 val picker = state.folderPicker ?: return@update state
-                state.copy(folderPicker = picker.copy(currentBrowsePath = norm, isLoading = true, error = null))
+                state.copy(
+                    folderPicker = picker.copy(
+                        currentBrowsePath = norm,
+                        parentBrowsePath = parentNorm,
+                        isLoading = true,
+                        error = null
+                    )
+                )
             }
             fileRepository.listSubdirectories(norm).fold(
                 onSuccess = { dirs ->
@@ -646,13 +727,15 @@ class ExplorerViewModel(
     }
 
     fun downloadItems(items: List<FileItem>) {
-        val filesOnly = items.filterNot { it.isDir }
-        if (filesOnly.isEmpty()) {
-            _events.tryEmit(ExplorerEvent.ShowMessage("Select files to download (folders cannot be downloaded directly)"))
-            return
-        }
         val pwd = fileRepository.getSessionPassword(_uiState.value.currentPath)
         viewModelScope.launch {
+            val filesOnly = withContext(Dispatchers.Default) {
+                items.filterNot { it.isDir }
+            }
+            if (filesOnly.isEmpty()) {
+                _events.tryEmit(ExplorerEvent.ShowMessage("Select files to download (folders cannot be downloaded directly)"))
+                return@launch
+            }
             val count = transferManager.enqueueDownloads(filesOnly, folderPassword = pwd)
             _uiState.update { it.copy(actionSheetItem = null, selectedPaths = emptySet()) }
             _events.tryEmit(ExplorerEvent.ShowMessage("Queued $count download(s) to Downloads/OpenList"))
@@ -660,7 +743,10 @@ class ExplorerViewModel(
     }
 
     fun downloadSelectedItems() {
-        downloadItems(selectedItems())
+        viewModelScope.launch {
+            val selected = selectedItemsOnDefault()
+            downloadItems(selected)
+        }
     }
 
     // External Player launcher helper
@@ -725,8 +811,12 @@ class ExplorerViewModel(
                 perPage = FileRepository.DEFAULT_PER_PAGE
             ).fold(
                 onSuccess = { (items, total) ->
+                    val merged = withContext(Dispatchers.Default) {
+                        val existing = _searchState.value.results
+                        val combined = if (page == 1) items else (existing + items).distinctBy { it.path }
+                        if (_searchState.value.globalSearch) combined else combined.distinctBy { it.name }
+                    }
                     _searchState.update { cur ->
-                        val merged = if (page == 1) items else (cur.results + items).distinctBy { it.path }
                         cur.copy(
                             results = merged,
                             total = total,

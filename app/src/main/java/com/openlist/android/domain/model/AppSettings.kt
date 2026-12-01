@@ -1,5 +1,6 @@
 package com.openlist.android.domain.model
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -17,6 +18,7 @@ enum class VideoPlayerMode(val label: String) {
     EXTERNAL("External Player")
 }
 
+@Immutable
 @Serializable
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -28,11 +30,15 @@ data class AppSettings(
     val backgroundAudioEnabled: Boolean = false
 )
 
+@Immutable
 data class CacheStats(
     val imageMemoryBytes: Long = 0L,
     val imageDiskBytes: Long = 0L,
     val roomCacheBytes: Long = 0L,
-    val cachedDirectoryCount: Int = 0
+    val cachedDirectoryCount: Int = 0,
+    val formattedImageCache: String = "0 B",
+    val formattedRoomCache: String = "0 B",
+    val formattedTotalCache: String = "0 B"
 ) {
     val totalBytes: Long
         get() = imageMemoryBytes + imageDiskBytes + roomCacheBytes

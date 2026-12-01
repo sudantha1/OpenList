@@ -7,7 +7,6 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -26,6 +25,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -50,11 +50,13 @@ import com.openlist.android.ui.theme.OpenListTheme
 @OptIn(UnstableApi::class)
 class VideoPlayerActivity : ComponentActivity() {
 
-    private var exoPlayer: ExoPlayer? = null
+    private var exoPlayer by mutableStateOf<ExoPlayer?>(null)
     private var mediaSession: MediaSession? = null
 
     private var isInPipState by mutableStateOf(false)
     private var backgroundAudioActive by mutableStateOf(false)
+    private var resumePositionOnRecreateMs by mutableLongStateOf(C.TIME_UNSET)
+    private var playWhenReadyOnRecreate by mutableStateOf(true)
 
     private val viewModel: VideoPlayerViewModel by viewModels {
         val app = application as OpenListApp
@@ -71,21 +73,16 @@ class VideoPlayerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         configureImmersiveSystemBars()
 
         val app = application as OpenListApp
-        val player = createExoPlayer(app)
-        exoPlayer = player
-        mediaSession = MediaSession.Builder(this, player)
-            .setId("openlist_player_session_${System.currentTimeMillis()}")
-            .build()
-
         backgroundAudioActive = app.container.settingsRepository.settingsFlow.value.backgroundAudioEnabled
+        ensurePlayerInitialized()
 
         setContent {
             val settings by app.container.settingsRepository.settingsFlow.collectAsStateWithLifecycle()
             val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val activePlayer = exoPlayer
 
             OpenListTheme(
                 themeMode = settings.themeMode,
@@ -93,7 +90,7 @@ class VideoPlayerActivity : ComponentActivity() {
             ) {
                 val payload = state.payload
                 when {
-                    state.isLoading -> {
+                    state.isLoading || activePlayer == null && payload != null -> {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -103,7 +100,7 @@ class VideoPlayerActivity : ComponentActivity() {
                             CircularProgressIndicator(color = Color(0xFF38BDF8))
                         }
                     }
-                    payload == null -> {
+                    payload == null || activePlayer == null -> {
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -125,8 +122,10 @@ class VideoPlayerActivity : ComponentActivity() {
                     }
                     else -> {
                         VideoPlayerScreen(
-                            exoPlayer = player,
+                            exoPlayer = activePlayer,
                             payload = payload,
+                            initialOverridePositionMs = resumePositionOnRecreateMs,
+                            initialPlayWhenReady = playWhenReadyOnRecreate,
                             isInPipMode = isInPipState,
                             backgroundAudioEnabled = backgroundAudioActive || payload.isAudioOnly,
                             onToggleBackgroundAudio = { enabled ->
@@ -134,13 +133,32 @@ class VideoPlayerActivity : ComponentActivity() {
                             },
                             onEnterPip = { enterPipSafely() },
                             onSavePosition = viewModel::savePlaybackPosition,
-                            onClearSavedPosition = viewModel::clearPlaybackPosition,
+                            onClearSavedPosition = {
+                                resumePositionOnRecreateMs = 0L
+                                viewModel.clearPlaybackPosition()
+                            },
+                            onReleasePlayerIfInactive = ::releasePlayerIfNotBackgroundPlaying,
                             onBack = { finish() }
                         )
                     }
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        ensurePlayerInitialized()
+    }
+
+    private fun ensurePlayerInitialized() {
+        if (exoPlayer != null) return
+        val app = application as OpenListApp
+        val player = createExoPlayer(app)
+        exoPlayer = player
+        mediaSession = MediaSession.Builder(this, player)
+            .setId("openlist_player_session_${System.currentTimeMillis()}")
+            .build()
     }
 
     private fun createExoPlayer(app: OpenListApp): ExoPlayer {
@@ -196,25 +214,42 @@ class VideoPlayerActivity : ComponentActivity() {
         isInPipState = isInPictureInPictureMode
     }
 
-    override fun onStop() {
-        super.onStop()
+    private fun releasePlayerIfNotBackgroundPlaying() {
         val player = exoPlayer ?: return
-        viewModel.savePlaybackPosition(player.currentPosition, player.duration.coerceAtLeast(0L))
-        val isAudio = viewModel.uiState.value.payload?.isAudioOnly == true
-        if (!isInPictureInPictureMode && !backgroundAudioActive && !isAudio) {
-            player.pause()
+        val isAudioOnly = viewModel.uiState.value.payload?.isAudioOnly == true
+        val keepForPip = isInPictureInPictureMode
+        val keepForBackgroundAudio = (backgroundAudioActive || isAudioOnly) && player.isPlaying
+        if (!keepForPip && !keepForBackgroundAudio) {
+            releasePlayerStrictly()
         }
     }
 
-    override fun onDestroy() {
-        val player = exoPlayer
-        if (player != null) {
-            viewModel.savePlaybackPosition(player.currentPosition, player.duration.coerceAtLeast(0L))
-        }
+    private fun releasePlayerStrictly() {
+        val player = exoPlayer ?: return
+        val currentPos = player.currentPosition.coerceAtLeast(0L)
+        val duration = player.duration.coerceAtLeast(0L)
+        resumePositionOnRecreateMs = currentPos
+        playWhenReadyOnRecreate = player.playWhenReady
+        viewModel.savePlaybackPosition(currentPos, duration)
+
         mediaSession?.release()
         mediaSession = null
-        exoPlayer?.release()
+        player.release()
         exoPlayer = null
+    }
+
+    override fun onStop() {
+        super.onStop()
+        val player = exoPlayer ?: return
+        viewModel.savePlaybackPosition(
+            player.currentPosition.coerceAtLeast(0L),
+            player.duration.coerceAtLeast(0L)
+        )
+        releasePlayerIfNotBackgroundPlaying()
+    }
+
+    override fun onDestroy() {
+        releasePlayerStrictly()
         super.onDestroy()
     }
 

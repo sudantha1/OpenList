@@ -6,6 +6,7 @@ import com.openlist.android.domain.model.PlaybackResumeInfo
 import com.openlist.android.util.FileUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
@@ -16,13 +17,16 @@ class PlaybackRepository(
     suspend fun getResumeInfo(serverId: String, filePath: String): PlaybackResumeInfo? =
         withContext(Dispatchers.IO) {
             val normPath = FileUtils.normalizePath(filePath)
-            playbackProgressDao.getProgress(serverId, normPath)?.toDomain()
+            val entity = playbackProgressDao.getProgress(serverId, normPath) ?: return@withContext null
+            withContext(Dispatchers.Default) {
+                entity.toDomain()
+            }
         }
 
     fun observeServerProgressMap(serverId: String): Flow<Map<String, PlaybackResumeInfo>> {
-        return playbackProgressDao.observeServerProgress(serverId).map { list ->
-            list.associate { it.filePath to it.toDomain() }
-        }
+        return playbackProgressDao.observeServerProgress(serverId)
+            .map { list -> list.associate { it.filePath to it.toDomain() } }
+            .flowOn(Dispatchers.Default)
     }
 
     suspend fun saveProgress(
@@ -61,13 +65,21 @@ class PlaybackRepository(
         playbackProgressDao.clearAllProgress()
     }
 
-    private fun PlaybackProgressEntity.toDomain(): PlaybackResumeInfo =
-        PlaybackResumeInfo(
+    private fun PlaybackProgressEntity.toDomain(): PlaybackResumeInfo {
+        val fraction = if (durationMs > 0L) {
+            (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        return PlaybackResumeInfo(
             serverId = serverId,
             filePath = filePath,
             fileName = fileName,
             positionMs = positionMs,
             durationMs = durationMs,
-            updatedAt = updatedAt
+            updatedAt = updatedAt,
+            formattedPosition = FileUtils.formatDurationMs(positionMs),
+            progressFraction = fraction
         )
+    }
 }

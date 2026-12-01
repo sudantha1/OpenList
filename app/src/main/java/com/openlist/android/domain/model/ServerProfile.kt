@@ -1,7 +1,9 @@
 package com.openlist.android.domain.model
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
+@Immutable
 @Serializable
 data class ServerProfile(
     val id: String,

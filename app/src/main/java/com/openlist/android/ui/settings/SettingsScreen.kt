@@ -56,7 +56,6 @@ import com.openlist.android.BuildConfig
 import com.openlist.android.domain.model.ServerProfile
 import com.openlist.android.domain.model.ThemeMode
 import com.openlist.android.domain.model.VideoPlayerMode
-import com.openlist.android.util.FileUtils
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -255,16 +254,16 @@ fun SettingsScreen(
             ) {
                 CacheMetricRow(
                     label = "Coil Image Cache (Memory + Disk)",
-                    value = FileUtils.formatBytes(cacheStats.imageMemoryBytes + cacheStats.imageDiskBytes)
+                    value = cacheStats.formattedImageCache
                 )
                 CacheMetricRow(
                     label = "Room Directory & Preview Cache (${cacheStats.cachedDirectoryCount} folders)",
-                    value = FileUtils.formatBytes(cacheStats.roomCacheBytes)
+                    value = cacheStats.formattedRoomCache
                 )
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                 CacheMetricRow(
                     label = "Total Cache Footprint",
-                    value = FileUtils.formatBytes(cacheStats.totalBytes),
+                    value = cacheStats.formattedTotalCache,
                     bold = true
                 )
 

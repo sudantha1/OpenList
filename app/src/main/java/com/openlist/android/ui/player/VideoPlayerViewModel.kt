@@ -1,5 +1,6 @@
 package com.openlist.android.ui.player
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -11,12 +12,15 @@ import com.openlist.android.domain.model.FileCategory
 import com.openlist.android.domain.model.FileDetail
 import com.openlist.android.domain.model.PlaybackResumeInfo
 import com.openlist.android.util.FileUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
+@Immutable
 data class ExternalSubtitleSource(
     val label: String,
     val urlOrUri: String,
@@ -24,6 +28,7 @@ data class ExternalSubtitleSource(
     val isDefault: Boolean = false
 )
 
+@Immutable
 data class PlayerMediaPayload(
     val serverId: String,
     val filePath: String,
@@ -37,6 +42,7 @@ data class PlayerMediaPayload(
     val backgroundAudioDefault: Boolean
 )
 
+@Immutable
 data class VideoPlayerUiState(
     val isLoading: Boolean = true,
     val errorMessage: String? = null,
@@ -83,6 +89,9 @@ class VideoPlayerViewModel(
                     val resumeInfo = playbackRepository.getResumeInfo(server.id, detail.item.path)
                     val appSettings = settingsRepository.settingsFlow.value
                     val isAudio = detail.item.category == FileCategory.AUDIO
+                    val mimeType = withContext(Dispatchers.Default) {
+                        FileUtils.mimeTypeFor(detail.item.name, detail.item.category)
+                    }
 
                     _uiState.update {
                         it.copy(
@@ -93,7 +102,7 @@ class VideoPlayerViewModel(
                                 filePath = detail.item.path,
                                 title = detail.item.name,
                                 streamUrl = detail.rawUrl,
-                                mimeType = FileUtils.mimeTypeFor(detail.item.name, detail.item.category),
+                                mimeType = mimeType,
                                 isAudioOnly = isAudio,
                                 externalSubtitles = subtitles,
                                 savedResume = resumeInfo?.takeIf { r -> r.positionMs >= 5_000L },
@@ -116,28 +125,36 @@ class VideoPlayerViewModel(
     }
 
     private suspend fun discoverMatchingSubtitles(detail: FileDetail): List<ExternalSubtitleSource> {
-        val baseStem = detail.item.name.substringBeforeLast('.', detail.item.name)
-        val candidateItems = buildList {
-            addAll(detail.related.filter { FileUtils.isSubtitleFile(it.name) })
-            val cachedDir = fileRepository.getCachedDirectory(detail.item.parentPath)
-            cachedDir?.items?.filter { sib ->
-                !sib.isDir &&
-                    FileUtils.isSubtitleFile(sib.name) &&
-                    sib.name.startsWith(baseStem, ignoreCase = true)
-            }?.let { addAll(it) }
-        }.distinctBy { it.path }
+        val cachedDir = fileRepository.getCachedDirectory(detail.item.parentPath)
+        val candidateItems = withContext(Dispatchers.Default) {
+            val baseStem = detail.item.name.substringBeforeLast('.', detail.item.name)
+            buildList {
+                addAll(detail.related.filter { FileUtils.isSubtitleFile(it.name) })
+                cachedDir?.items?.filter { sib ->
+                    !sib.isDir &&
+                        FileUtils.isSubtitleFile(sib.name) &&
+                        sib.name.startsWith(baseStem, ignoreCase = true)
+                }?.let { addAll(it) }
+            }.distinctBy { it.path }
+        }
 
         return candidateItems.mapIndexedNotNull { idx, subItem ->
             val subDetail = fileRepository.getFileDetail(subItem.path).getOrNull()
             val subUrl = subDetail?.rawUrl?.ifBlank { fileRepository.buildDirectLinkForItem(subItem) }
                 ?: fileRepository.buildDirectLinkForItem(subItem)
-            if (subUrl.isBlank()) null
-            else ExternalSubtitleSource(
-                label = subItem.name,
-                urlOrUri = subUrl,
-                mimeType = FileUtils.subtitleMimeTypeFor(subItem.name),
-                isDefault = idx == 0
-            )
+            if (subUrl.isBlank()) {
+                null
+            } else {
+                val subMime = withContext(Dispatchers.Default) {
+                    FileUtils.subtitleMimeTypeFor(subItem.name)
+                }
+                ExternalSubtitleSource(
+                    label = subItem.name,
+                    urlOrUri = subUrl,
+                    mimeType = subMime,
+                    isDefault = idx == 0
+                )
+            }
         }
     }
 

@@ -1,5 +1,6 @@
 package com.openlist.android.util
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -9,12 +10,19 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 
+@Immutable
 sealed interface MarkdownBlock {
+    @Immutable
     data class Heading(val level: Int, val text: String) : MarkdownBlock
+    @Immutable
     data class Paragraph(val text: String) : MarkdownBlock
+    @Immutable
     data class CodeFence(val language: String, val code: String) : MarkdownBlock
+    @Immutable
     data class BlockQuote(val text: String) : MarkdownBlock
+    @Immutable
     data class BulletItem(val bullet: String, val text: String) : MarkdownBlock
+    @Immutable
     data object Divider : MarkdownBlock
 }
 
