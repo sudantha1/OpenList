@@ -1021,7 +1021,7 @@ private fun TrackSelectorDialog(
     onLoadLocalSubtitle: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val (audioGroups, textGroups) by produceState(
+    val groupedTracks by produceState(
         initialValue = emptyList<Tracks.Group>() to emptyList<Tracks.Group>(),
         key1 = tracks
     ) {
@@ -1031,6 +1031,7 @@ private fun TrackSelectorDialog(
             audio to text
         }
     }
+    val (audioGroups, textGroups) = groupedTracks
     val subtitlesDisabled = exoPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
 
     AlertDialog(
