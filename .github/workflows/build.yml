@@ -39,6 +39,12 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Cache Release Keystore
+        uses: actions/cache@v4
+        with:
+          path: release.jks
+          key: openlist-android-release-keystore-v1
+
       - name: Ensure Gradle Wrapper and Build Debug & Release APKs
         shell: bash
         run: |
@@ -59,6 +65,81 @@ jobs:
             exit 1
           fi
 
+      - name: Align and Sign Release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ ! -f release.jks ]; then
+            keytool -genkeypair -v \
+              -keystore release.jks \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias openlist \
+              -storepass android123 \
+              -keypass android123 \
+              -dname "CN=OpenList, OU=Dev, O=OpenList, L=Colombo, S=WP, C=LK"
+          fi
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT/build-tools" ]; then
+            echo "::error::ANDROID_HOME/build-tools directory not found (ANDROID_HOME=${ANDROID_HOME:-unset})"
+            exit 1
+          fi
+
+          BUILD_TOOLS_DIR=""
+          while IFS= read -r candidate; do
+            if [ -d "$candidate" ] && [ -x "$candidate/zipalign" ] && [ -x "$candidate/apksigner" ]; then
+              BUILD_TOOLS_DIR="$candidate"
+              break
+            fi
+          done < <(printf '%s\n' "$SDK_ROOT"/build-tools/* | sort -V -r)
+
+          if [ -z "$BUILD_TOOLS_DIR" ]; then
+            echo "::error::Could not locate zipalign and apksigner in $SDK_ROOT/build-tools/*"
+            exit 1
+          fi
+          echo "Using Android SDK build-tools: $BUILD_TOOLS_DIR"
+
+          UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          ALIGNED_APK="app/build/outputs/apk/release/app-release-aligned.apk"
+          SIGNED_APK="app-release-signed.apk"
+
+          if [ ! -f "$UNSIGNED_APK" ]; then
+            echo "::error::Unsigned Release APK not found at $UNSIGNED_APK"
+            exit 1
+          fi
+
+          rm -f "$ALIGNED_APK" "$SIGNED_APK"
+
+          if ! "$BUILD_TOOLS_DIR/zipalign" -v -p 4 "$UNSIGNED_APK" "$ALIGNED_APK" > zipalign.log 2>&1; then
+            tail -n 20 zipalign.log | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          fi
+          tail -n 5 zipalign.log
+
+          if ! "$BUILD_TOOLS_DIR/apksigner" sign \
+            --ks release.jks \
+            --ks-key-alias openlist \
+            --ks-pass pass:android123 \
+            --key-pass pass:android123 \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK" 2>&1 | tee apksigner_sign.log; then
+            cat apksigner_sign.log | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          fi
+
+          VERIFY_OUT=$("$BUILD_TOOLS_DIR/apksigner" verify --verbose "$SIGNED_APK" 2>&1)
+          echo "$VERIFY_OUT"
+          SIGNED_SIZE=$(wc -c < "$SIGNED_APK" | tr -d ' ')
+          SUMMARY_LINE=$(echo "$VERIFY_OUT" | tr '\n' ' ' | cut -c1-240)
+          echo "::notice::Signed Release APK verified ($SIGNED_SIZE bytes): $SUMMARY_LINE"
+
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
@@ -67,10 +148,10 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload Unsigned Release APK
+      - name: Upload Signed Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: app-release-unsigned
-          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          name: app-release-signed
+          path: app-release-signed.apk
           if-no-files-found: error
           retention-days: 30
