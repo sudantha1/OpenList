@@ -1,0 +1,14 @@
+<resources>
+    <color name="openlist_navy">#10152B</color>
+    <color name="openlist_blue">#7C83FF</color>
+    <style name="AppTheme" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">#7C83FF</item>
+        <item name="colorPrimaryVariant">#5C64E8</item>
+        <item name="colorSecondary">#4EDAC4</item>
+        <item name="android:statusBarColor">#10152B</item>
+        <item name="android:navigationBarColor">#10152B</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowBackground">#10152B</item>
+    </style>
+</resources>
