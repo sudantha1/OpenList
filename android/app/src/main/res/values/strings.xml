@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OpenList</string>
+    <string name="video_player_title">OpenList Video Player</string>
+    <string name="music_player_title">OpenList Music</string>
+</resources>

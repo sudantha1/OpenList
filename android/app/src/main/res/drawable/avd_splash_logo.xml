@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt">
+
+    <aapt:attr name="android:drawable">
+        <vector
+            android:width="240dp"
+            android:height="240dp"
+            android:viewportWidth="108"
+            android:viewportHeight="108">
+
+            <group
+                android:name="orbital_ring"
+                android:pivotX="54"
+                android:pivotY="54">
+                <path
+                    android:name="ring_stroke"
+                    android:fillColor="#00000000"
+                    android:pathData="M54,18 A36,36 0 1,1 53.99,18 Z"
+                    android:strokeWidth="1.8"
+                    android:strokeColor="#6638BDF8"
+                    android:trimPathEnd="0" />
+            </group>
+
+            <group
+                android:name="emblem"
+                android:pivotX="54"
+                android:pivotY="54"
+                android:scaleX="0.6"
+                android:scaleY="0.6">
+                <path
+                    android:fillColor="#FF38BDF8"
+                    android:pathData="M31,41 C31,38.2 33.2,36 36,36 L47,36 C48.7,36 50.2,36.8 51.2,38.1 L53.5,41 L72,41 C74.8,41 77,43.2 77,46 L77,51 L31,51 Z" />
+                <path
+                    android:fillColor="#FF4F46E5"
+                    android:pathData="M29,48 C29,45.2 31.2,43 34,43 L74,43 C76.8,43 79,45.2 79,48 L79,67 C79,70.3 76.3,73 73,73 L35,73 C31.7,73 29,70.3 29,67 Z" />
+                <path
+                    android:fillColor="#FFFFFFFF"
+                    android:pathData="M51,53.4 C51,52.5 52,51.9 52.8,52.4 L59.8,56.5 C60.6,57 60.6,58.1 59.8,58.6 L52.8,62.7 C52,63.2 51,62.6 51,61.7 Z" />
+            </group>
+        </vector>
+    </aapt:attr>
+
+    <target android:name="emblem">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator
+                    android:duration="600"
+                    android:interpolator="@android:interpolator/overshoot"
+                    android:propertyName="scaleX"
+                    android:valueFrom="0.55"
+                    android:valueTo="1.0"
+                    android:valueType="floatType" />
+                <objectAnimator
+                    android:duration="600"
+                    android:interpolator="@android:interpolator/overshoot"
+                    android:propertyName="scaleY"
+                    android:valueFrom="0.55"
+                    android:valueTo="1.0"
+                    android:valueType="floatType" />
+            </set>
+        </aapt:attr>
+    </target>
+
+    <target android:name="ring_stroke">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="700"
+                android:interpolator="@android:interpolator/fast_out_slow_in"
+                android:propertyName="trimPathEnd"
+                android:valueFrom="0.0"
+                android:valueTo="1.0"
+                android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+</animated-vector>

@@ -1,0 +1,7 @@
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
+-keep class kotlinx.serialization.** { *; }
+-keep class dev.openlist.android.data.model.** { *; }
+-keep class io.github.anilbeesetti.nextlib.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn org.mozilla.universalchardet.**
