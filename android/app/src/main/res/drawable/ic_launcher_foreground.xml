@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Back folder / cloud tab silhouette -->
+    <path
+        android:pathData="M29,39 C29,35.69 31.69,33 35,33 L46.8,33 C48.7,33 50.45,33.9 51.55,35.42 L54.2,39 L73,39 C76.31,39 79,41.69 79,45 L79,52 L29,52 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="79"
+                android:endY="52"
+                android:startX="29"
+                android:startY="33"
+                android:type="linear">
+                <item android:color="#FF6366F1" android:offset="0.0" />
+                <item android:color="#FF38BDF8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Front glassmorphic folder card -->
+    <path
+        android:pathData="M27,48 C27,44.69 29.69,42 33,42 L75,42 C78.31,42 81,44.69 81,48 L81,69 C81,72.87 77.87,76 74,76 L34,76 C30.13,76 27,72.87 27,69 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="81"
+                android:endY="76"
+                android:startX="27"
+                android:startY="42"
+                android:type="linear">
+                <item android:color="#FF38BDF8" android:offset="0.0" />
+                <item android:color="#FF4F46E5" android:offset="0.55" />
+                <item android:color="#FF312E81" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Top luminous rim highlight -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M33,42.7 L75,42.7"
+        android:strokeWidth="1.2"
+        android:strokeColor="#AAECFEFF"
+        android:strokeLineCap="round" />
+
+    <!-- Open-Ring / List orbital badge + Play triangle inside folder -->
+    <path
+        android:fillColor="#26FFFFFF"
+        android:pathData="M54,48 A11,11 0 1,1 53.99,48 Z" />
+
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M51,53.6 C51,52.6 52.08,51.98 52.95,52.48 L60.35,56.88 C61.2,57.38 61.2,58.62 60.35,59.12 L52.95,63.52 C52.08,64.02 51,63.4 51,62.4 Z" />
+
+    <!-- Accent cloud node dots -->
+    <path
+        android:fillColor="#FF67E8F9"
+        android:pathData="M35.5,48.5 A2,2 0 1,1 35.49,48.5 Z" />
+    <path
+        android:fillColor="#CCA5F3FC"
+        android:pathData="M41.5,48.5 A1.5,1.5 0 1,1 41.49,48.5 Z" />
+</vector>
