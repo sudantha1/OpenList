@@ -63,7 +63,10 @@ class MainActivity : AppCompatActivity() {
         }
         val connect = Button(this).apply {
             text = "Connect to server"; isAllCaps = false; textSize = 16f
-            setOnClickListener { normalize(address.text.toString())?.let(::saveAndOpen) ?: address.error("Enter a valid server URL") }
+            setOnClickListener {
+                val serverUrl = normalize(address.text.toString())
+                if (serverUrl == null) address.error = "Enter a valid server URL" else saveAndOpen(serverUrl)
+            }
         }
         content.addView(mark, LinearLayout.LayoutParams(-1, dp(76)))
         content.addView(title, LinearLayout.LayoutParams(-1, dp(48)))
@@ -220,7 +223,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() { webView?.removeJavascriptInterface("OpenListNative"); webView?.destroy(); webView = null; super.onDestroy() }
 
     private companion object {
-        const val MEDIA_BRIDGE_SCRIPT = """
+        val MEDIA_BRIDGE_SCRIPT = """
             (function() {
               if (window.__openListNativeInstalled) return;
               window.__openListNativeInstalled = true;
